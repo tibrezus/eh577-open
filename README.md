@@ -16,8 +16,9 @@ but it **ships zero vendor bytes** (no EgisTec DLL, no Microsoft downloads).
 driver/     libfprint driver (capture/transport) + eh577_matcher.h API
 matchers/   matcher backends behind the API:
               matcher_poc.c  BLPOC baseline (works, NOT security-grade yet)
-tools/      capture_frames — corpus collection + CI device smoke (no libfprint needed)
-tests/      device-free unit tests (matcher mechanics, blob round-trip)
+tools/      capture_frames — corpus collection + CI device smoke; score_poc — BLPOC pair scorer
+            eval/corpus_eval.py — EER/d′/FAR harness over a local corpus
+tests/      device-free unit tests (matcher mechanics, blob round-trip, scorer smoke)
 docs/       protocol notes, matcher roadmap, evaluation references
 ```
 
@@ -27,7 +28,7 @@ docs/       protocol notes, matcher roadmap, evaluation references
 |---|---|
 | USB transport / init / frame capture | **solid** — proven protocol (EH575 family), 99-command init, arm/grab/disarm |
 | libfprint integration (enroll/verify flows) | **works** — both with the vendor matcher and the open baseline |
-| Open matcher: BLPOC baseline | **mechanics solid, security NO** — fine same-session, degrades cross-session (EER ~35–38% in the reference evaluation) |
+| Open matcher: BLPOC baseline | **mechanics solid, security NO** — within-press d′=5.2 but cross-press collapses to chance (d′=0.4, EER ~30%) — **[measured, eval/report.md](eval/report.md)** |
 | Open matcher: deep-descriptor | **roadmap** — see [docs/matcher-roadmap.md](docs/matcher-roadmap.md); the same `eh577_matcher.h` API, drop-in backend |
 
 **TL;DR:** capture is production-quality, the baseline matcher is an honest
@@ -78,11 +79,29 @@ Frames are **biometric data**: they stay under `captures/` (gitignored) and
 are guarded against commits by a pre-commit hook + CI job
 (`tools/check-no-biometrics.sh`).
 
+## Evaluation (thresholds from data, not vibes)
+
+With a local corpus in `captures/`:
+
+```sh
+cc -O2 -I matchers -o score_poc tools/score_poc.c matchers/poc_match.c -lm
+python3 eval/corpus_eval.py --corpus captures --sweep 8,12,16,24,32,48 \
+        --max-pairs 500 --out eval/report.md
+python3 eval/corpus_eval.py --selftest        # no corpus needed
+```
+
+Measured verdict ([eval/report.md](eval/report.md)): enroll-time duplicate
+detection is solid (`DUP_TH` FAR 0.0% / FRR 11% within-press); **cross-press
+authentication is not calibratable on BLPOC** — genuine and impostor
+distributions overlap (d′ 0.4). That measurement is the case for the
+deep-descriptor backend ([issue #4](../../issues/4)).
+
 ## CI
 
 GitHub Actions on **self-hosted runners** (`.github/workflows/ci.yml`):
 
-- `build (libfprint v1.94.10 | master)` — unit tests + graft-build matrix
+- `build (libfprint v1.94.10 | master)` — unit tests + scorer smoke + eval
+  selftest + graft-build matrix
 - `device-smoke` — on runners **with the sensor attached**: real USB claim,
   full 99-command init, frame drains; no finger press required
 

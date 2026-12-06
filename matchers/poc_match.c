@@ -158,3 +158,43 @@ double poc_gallery_best(const poc_spectrum *gallery, int n_gallery,
     }
     return best;
 }
+
+/* ------------------------------------------------------------------
+ * Background flattening (moved here from matcher_poc.c so offline
+ * tools score exactly what the driver matches).
+ * Presses land with uneven pressure: a smooth brightness gradient
+ * across the pad shifts the global normalization and dominates the
+ * low end of the spectrum. Subtracting a local window mean (integral
+ * image, O(1) per pixel) re-centers every neighborhood at 128, so
+ * poc_prepare sees ridges, not lighting drift.
+ * ------------------------------------------------------------------ */
+
+#define POC_FLATTEN_WIN 9      /* odd; ~1.3 ridge periods */
+
+void poc_flatten(const uint8_t in[POC_W*POC_H], uint8_t out[POC_W*POC_H]) {
+    static long ii[POC_W + 1][POC_H + 1];   /* integral image, not thread-safe */
+    int r2 = POC_FLATTEN_WIN / 2;
+    int w = POC_W, h = POC_H;
+
+    for (int x = 0; x <= w; x++) ii[x][0] = 0;
+    for (int y = 0; y <= h; y++) ii[0][y] = 0;
+    for (int y = 0; y < h; y++)
+        for (int x = 0; x < w; x++)
+            ii[x + 1][y + 1] = in[y * w + x]
+                               + ii[x][y + 1] + ii[x + 1][y] - ii[x][y];
+
+    for (int y = 0; y < h; y++)
+        for (int x = 0; x < w; x++) {
+            int x0 = x - r2 < 0 ? 0 : x - r2;
+            int y0 = y - r2 < 0 ? 0 : y - r2;
+            int x1 = x + r2 >= w ? w - 1 : x + r2;
+            int y1 = y + r2 >= h ? h - 1 : y + r2;
+            long area = (long) (x1 - x0 + 1) * (y1 - y0 + 1);
+            long sum = ii[x1 + 1][y1 + 1] - ii[x0][y1 + 1]
+                       - ii[x1 + 1][y0] + ii[x0][y0];
+            int v = 128 + (int) in[y * w + x] - (int) (sum / area);
+            if (v < 0) v = 0;
+            if (v > 255) v = 255;
+            out[y * w + x] = (uint8_t) v;
+        }
+}

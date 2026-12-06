@@ -16,3 +16,4 @@ libfprint/
 build/
 captures/
 capture_frames
+score_poc
