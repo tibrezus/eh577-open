@@ -66,18 +66,17 @@ Uninstall = delete the two files + the drop-in.
 
 ## Corpus collection (help the matcher!)
 
-The deep-descriptor matcher needs real EH577 frames. Collect yours:
+The deep-descriptor matcher needs real EH577 frames — collected under the
+protocol in [docs/corpus.md](docs/corpus.md). Quickstart:
 
 ```sh
-mkdir -p captures
 cc -O2 -Wall -o capture_frames tools/capture_frames.c -lusb-1.0
-./capture_frames my-index --count 40 --out captures   # one press session
-# lift finger, repeat in a new session (labels: my-index-2, ...)
+./capture_frames index-s1 --count 40   # finger-s1, press & hold, reposition slowly
 ```
 
-Sessions must be *separate presses* — cross-session data is exactly what
-kills the baseline matcher and what the deep matcher must solve. Frames are
-biometric data: keep them local, never commit them (`.gitignore`d here).
+Frames are **biometric data**: they stay under `captures/` (gitignored) and
+are guarded against commits by a pre-commit hook + CI job
+(`tools/check-no-biometrics.sh`).
 
 ## CI
 

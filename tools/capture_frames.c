@@ -9,26 +9,51 @@
  * set_configuration(); only claim the interface and fully drain every IN
  * response, or the next command desyncs.
  *
+ * PRIVACY: frames are biometric data. Corpus mode writes ONLY into
+ * <out>/<label>/ (default captures/<label>/), which is .gitignore'd; a
+ * pre-commit hook (tools/check-no-biometrics.sh) and a CI job both fail any
+ * attempt to commit it. Nothing biometric ever leaves this machine.
+ *
  * Usage:
- *   capture_frames smoke [--frames N]     CI device probe: init + N grabs,
- *                                         no finger needed; reports frame means.
- *   capture_frames <label> [--count N] [--out DIR]
- *                                         corpus: save finger-present frames as
- *                                         DIR/<label>_<seq>.pgm (P5 70x57).
+ *   capture_frames smoke [--frames N]
+ *       CI device probe: init + N grabs, no finger needed; reports drains.
+ *
+ *   capture_frames <finger>-s<session> [--count N] [--out DIR]
+ *       Corpus capture: saves quality-gated finger frames as PGM into
+ *       <out>/<label>/ plus a manifest.json. Label must be
+ *       <finger>-s<session> (finger: [a-z0-9]+, session: [0-9]+), e.g.
+ *       `index-s1`. Frames that fail the gate are counted, not saved.
+ *
+ * Quality gate (corpus mode): a frame is kept when
+ *   - it is a full 3990-byte grab (short reads = idle/no integration),
+ *   - mean level in [100, 250]  (finger on pad, not blown out),
+ *   - stddev >= 12              (ridge texture present, not flat),
+ *   - saturated pixels (< 250)  below 30% (no overexposure patches).
  *
  * Build:  cc -O2 -Wall -o capture_frames capture_frames.c -lusb-1.0
  * Access: needs the udev uaccess tag on 1c7a:0577 (seat user) or root.
  */
 #include <libusb-1.0/libusb.h>
-#include <unistd.h>
+#include <sys/stat.h>
+#include <sys/types.h>
+#include <ctype.h>
+#include <errno.h>
+#include <math.h>
 #include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
+#include <time.h>
+#include <unistd.h>
 
 #include "../driver/eh577_init.h"
 
-#define BULK_TIMEOUT 5000
-#define DRAIN_LEN    4096   /* >= max response (3990) so any IN drains fully */
+#define TOOL_VERSION      "0.2"
+#define BULK_TIMEOUT      5000
+#define DRAIN_LEN         4096   /* >= max response (3990) so any IN drains fully */
+#define GATE_MEAN_MIN     100
+#define GATE_MEAN_MAX     250
+#define GATE_STD_MIN      12.0
+#define GATE_SAT_MAX_PCT  30.0
 
 static libusb_device_handle *h = NULL;
 
@@ -63,12 +88,113 @@ cmd (const uint8_t *data, int len, uint8_t *resp, int resp_max)
   return got;
 }
 
-static long
-frame_mean (const uint8_t *f)
+static void
+frame_stats (const uint8_t *f, double *mean, double *std, double *sat_pct)
 {
-  long s = 0;
-  for (int i = 0; i < EH577_FRAME_LEN; i++) s += f[i];
-  return s / EH577_FRAME_LEN;
+  long sum = 0;
+  long sat = 0;
+  for (int i = 0; i < EH577_FRAME_LEN; i++)
+    {
+      sum += f[i];
+      if (f[i] >= 250) sat++;
+    }
+  *mean = sum / (double) EH577_FRAME_LEN;
+  double var = 0;
+  for (int i = 0; i < EH577_FRAME_LEN; i++)
+    {
+      double d = f[i] - *mean;
+      var += d * d;
+    }
+  *std = sqrt (var / EH577_FRAME_LEN);
+  *sat_pct = 100.0 * sat / EH577_FRAME_LEN;
+}
+
+static int
+mkdir_p (const char *path)
+{
+  char tmp[512];
+  snprintf (tmp, sizeof tmp, "%s", path);
+  for (char *p = tmp + 1; *p; p++)
+    if (*p == '/')
+      {
+        *p = 0;
+        if (mkdir (tmp, 0755) != 0 && errno != EEXIST)
+          return -1;
+        *p = '/';
+      }
+  return mkdir (tmp, 0755) == 0 || errno == EEXIST ? 0 : -1;
+}
+
+static int
+save_pgm (const char *dir, const char *label, int seq, const uint8_t *frame)
+{
+  char path[640];
+  snprintf (path, sizeof path, "%s/%s_%03d.pgm", dir, label, seq);
+  FILE *f = fopen (path, "wb");
+  if (!f)
+    {
+      perror (path);
+      return -1;
+    }
+  fprintf (f, "P5\n%d %d\n255\n", EH577_FRAME_W, EH577_FRAME_H);
+  fwrite (frame, 1, EH577_FRAME_LEN, f);
+  fclose (f);
+  return 0;
+}
+
+static int
+valid_corpus_label (const char *s, char *finger, size_t finger_sz, int *session)
+{
+  const char *dash = strchr (s, '-');
+  if (!dash || dash == s)
+    return -1;
+  size_t flen = (size_t) (dash - s);
+  if (flen + 3 > strlen (s) || strncmp (dash, "-s", 2) != 0)
+    return -1;
+  const char *sess = dash + 2;
+  if (*sess == 0)
+    return -1;
+  for (size_t i = 0; i < flen; i++)
+    if (!isalnum ((unsigned char) s[i]))
+      return -1;
+  for (const char *p = sess; *p; p++)
+    if (!isdigit ((unsigned char) *p))
+      return -1;
+  if (flen >= finger_sz)
+    flen = finger_sz - 1;
+  memcpy (finger, s, flen);
+  finger[flen] = 0;
+  *session = atoi (sess);
+  return 0;
+}
+
+static uint8_t resp[DRAIN_LEN];
+
+static int
+init_device (void)
+{
+  for (size_t i = 0; i < sizeof EH577_INIT / sizeof EH577_INIT[0]; i++)
+    {
+      int got = cmd (EH577_INIT[i].cmd, EH577_INIT[i].len, resp, sizeof resp);
+      if (got < 0)
+        return -1;
+    }
+  return 0;
+}
+
+static int
+grab_frame (uint8_t *frame, int *full)
+{
+  if (cmd (EH577_ARM,    sizeof EH577_ARM,    resp, sizeof resp) < 0) return -1;
+  if (cmd (EH577_STATUS, sizeof EH577_STATUS, resp, sizeof resp) < 0) return -1;
+  usleep (100 * 1000);   /* let the sensor integrate */
+  int got = cmd (EH577_GRAB, sizeof EH577_GRAB, resp, sizeof resp);
+  if (got < 0) return -1;
+  if (cmd (EH577_DISARM, sizeof EH577_DISARM, resp, sizeof resp) < 0) return -1;
+  *full = got >= EH577_FRAME_LEN;
+  if (*full)
+    memcpy (frame, resp, EH577_FRAME_LEN);
+  return 0;
 }
 
 static int
@@ -93,63 +219,138 @@ open_device (void)
   return 0;
 }
 
-static uint8_t resp[DRAIN_LEN];
-
 static int
-init_device (void)
+run_smoke (int want)
 {
-  for (size_t i = 0; i < sizeof EH577_INIT / sizeof EH577_INIT[0]; i++)
+  uint8_t frame[EH577_FRAME_LEN];
+  int full, got_frames = 0, idle = 0;
+  for (int i = 0; i < want * 8 && got_frames < want; i++)
     {
-      int got = cmd (EH577_INIT[i].cmd, EH577_INIT[i].len, resp, sizeof resp);
-      if (got < 0)
-        return -1;
+      if (grab_frame (frame, &full) != 0)
+        return 4;
+      if (full)
+        got_frames++;
+      else
+        {
+          idle++;
+          usleep (700 * 1000);   /* gentle cadence */
+        }
     }
+  printf ("==> done: %d well-formed frames drained, %d idle polls\n",
+          got_frames, idle);
+  if (got_frames == 0)
+    {
+      fprintf (stderr, "smoke FAIL: no well-formed frame drained\n");
+      return 6;
+    }
+  printf ("smoke PASS: USB path + init + frame drain healthy\n");
   return 0;
 }
 
 static int
-grab_frame (uint8_t *frame)
+run_corpus (const char *label, const char *outdir, int want,
+            const char *finger, int session)
 {
-  if (cmd (EH577_ARM,    sizeof EH577_ARM,    resp, sizeof resp) < 0) return -1;
-  if (cmd (EH577_STATUS, sizeof EH577_STATUS, resp, sizeof resp) < 0) return -1;
-  usleep (100 * 1000);   /* let the sensor integrate */
-  int got = cmd (EH577_GRAB, sizeof EH577_GRAB, resp, sizeof resp);
-  if (got < 0) return -1;
-  if (cmd (EH577_DISARM, sizeof EH577_DISARM, resp, sizeof resp) < 0) return -1;
-  if (got < EH577_FRAME_LEN)
-    return 0;   /* short read: no-finger idle response, still drained */
-  memcpy (frame, resp, EH577_FRAME_LEN);
-  return 1;
-}
-
-static int
-save_pgm (const char *dir, const char *label, int seq, const uint8_t *frame)
-{
-  char path[512];
-  snprintf (path, sizeof path, "%s/%s_%03d.pgm", dir, label, seq);
-  FILE *f = fopen (path, "wb");
-  if (!f)
+  char dir[512];
+  snprintf (dir, sizeof dir, "%s/%s", outdir, label);
+  if (mkdir_p (dir) != 0)
     {
-      perror (path);
-      return -1;
+      perror (dir);
+      return 5;
     }
-  fprintf (f, "P5\n%d %d\n255\n", EH577_FRAME_W, EH577_FRAME_H);
-  fwrite (frame, 1, EH577_FRAME_LEN, f);
-  fclose (f);
+
+  uint8_t frame[EH577_FRAME_LEN];
+  int saved = 0, rejected = 0, idle = 0, full;
+  double mean_min = 1e9, mean_max = -1e9;
+
+  printf ("==> corpus '%s' -> %s (want %d gated frames)\n", label, dir, want);
+  for (int i = 0; i < want * 20 && saved < want; i++)
+    {
+      if (grab_frame (frame, &full) != 0)
+        return 4;
+      if (!full)
+        {
+          idle++;
+          usleep (700 * 1000);   /* gentle cadence */
+          continue;
+        }
+      double mean, std, sat;
+      frame_stats (frame, &mean, &std, &sat);
+      if (mean < GATE_MEAN_MIN || mean > GATE_MEAN_MAX
+          || std < GATE_STD_MIN || sat > GATE_SAT_MAX_PCT)
+        {
+          rejected++;
+          printf ("    reject: mean=%.0f std=%.1f sat=%.1f%%\n", mean, std, sat);
+          usleep (700 * 1000);
+          continue;
+        }
+      if (mean < mean_min) mean_min = mean;
+      if (mean > mean_max) mean_max = mean;
+      if (save_pgm (dir, label, saved, frame) != 0)
+        return 5;
+      saved++;
+      printf ("    keep #%02d: mean=%.0f std=%.1f sat=%.1f%%\n",
+              saved - 1, mean, std, sat);
+    }
+
+  /* manifest — metadata only (no biometric content), but it lives inside the
+   * gitignored corpus dir by policy: NOTHING under captures/ is committed. */
+  char now[32];
+  time_t t = time (NULL);
+  strftime (now, sizeof now, "%Y-%m-%dT%H:%M:%S%z", localtime (&t));
+  char mpath[640];
+  snprintf (mpath, sizeof mpath, "%s/manifest.json", dir);
+  FILE *mf = fopen (mpath, "w");
+  if (mf)
+    {
+      fprintf (mf,
+               "{\n"
+               "  \"tool\": \"capture_frames %s\",\n"
+               "  \"device\": \"1c7a:0577\",\n"
+               "  \"finger\": \"%s\",\n"
+               "  \"session\": %d,\n"
+               "  \"frames\": %d,\n"
+               "  \"rejected\": %d,\n"
+               "  \"idle_polls\": %d,\n"
+               "  \"mean_range\": [%.0f, %.0f],\n"
+               "  \"gate\": {\"mean\": [%d, %d], \"std_min\": %.0f, \"sat_max_pct\": %.0f},\n"
+               "  \"created\": \"%s\"\n"
+               "}\n",
+               TOOL_VERSION, finger, session, saved, rejected, idle,
+               mean_min, mean_max,
+               GATE_MEAN_MIN, GATE_MEAN_MAX, GATE_STD_MIN, GATE_SAT_MAX_PCT,
+               now);
+      fclose (mf);
+    }
+  else
+    perror (mpath);
+
+  printf ("==> done: %d saved, %d rejected, %d idle polls -> %s%s\n",
+          saved, rejected, idle, dir, mf ? " (+manifest.json)" : "");
+  if (saved < want)
+    {
+      fprintf (stderr, "only %d/%d gated frames captured — "
+               "press steadily, reposition between stages\n", saved, want);
+      return 7;
+    }
   return 0;
 }
 
 int
 main (int argc, char **argv)
 {
-  const char *mode = argc > 1 ? argv[1] : "smoke";
-  int want = 3, is_smoke = 0;
-  const char *label = "frame", *outdir = "captures";
+  const char *mode = argc > 1 ? argv[1] : NULL;
+  int want = 40;
+  const char *outdir = "captures";
 
-  if (strcmp (mode, "smoke") == 0)
-    is_smoke = 1;
-  else
-    label = mode;
+  if (!mode || strcmp (mode, "-h") == 0 || strcmp (mode, "--help") == 0)
+    {
+      fprintf (stderr,
+               "usage:\n"
+               "  capture_frames smoke [--frames N]\n"
+               "  capture_frames <finger>-s<session> [--count N] [--out DIR]\n");
+      return 1;
+    }
 
   for (int i = 2; i < argc - 1; i++)
     {
@@ -161,6 +362,16 @@ main (int argc, char **argv)
   if (want < 1) want = 1;
   if (want > 500) want = 500;
 
+  char finger[64];
+  int session = 0;
+  if (strcmp (mode, "smoke") != 0
+      && valid_corpus_label (mode, finger, sizeof finger, &session) != 0)
+    {
+      fprintf (stderr, "capture_frames: label must be <finger>-s<session> "
+               "(e.g. index-s1), got '%s'\n", mode);
+      return 1;
+    }
+
   if (open_device () != 0)
     return 2;
   printf ("==> EH577 opened, sending %zu-command init\n",
@@ -169,54 +380,12 @@ main (int argc, char **argv)
     return 3;
   printf ("==> init OK\n");
 
-  uint8_t frame[EH577_FRAME_LEN];
-  int saved = 0, idle = 0, max_mean = 0;
-
-  for (int i = 0; i < want * 8 && saved < want; i++)
-    {
-      int r = grab_frame (frame);
-      if (r < 0)
-        return 4;
-      long mean = (r == 1) ? frame_mean (frame) : 0;
-      if (mean > max_mean) max_mean = mean;
-      if (r == 1)
-        {
-          printf ("    frame mean=%ld\n", mean);
-          if (is_smoke)
-            saved++;   /* smoke counts ANY well-formed frame */
-          else if (mean > 150)
-            {
-              if (save_pgm (outdir, label, saved, frame) != 0)
-                return 5;
-              saved++;
-            }
-        }
-      else
-        {
-          idle++;
-          usleep (700 * 1000);   /* gentle cadence: don't burn the analog arm */
-        }
-    }
+  int rc = strcmp (mode, "smoke") == 0
+           ? run_smoke (want)
+           : run_corpus (mode, outdir, want, finger, session);
 
   libusb_release_interface (h, 0);
   libusb_close (h);
   libusb_exit (NULL);
-
-  printf ("==> done: %d frames saved, %d idle polls, max mean %ld\n",
-          saved, idle, max_mean);
-  if (is_smoke)
-    {
-      if (saved == 0)
-        {
-          fprintf (stderr, "smoke FAIL: no well-formed frame drained\n");
-          return 6;
-        }
-      printf ("smoke PASS: USB path + init + frame drain healthy\n");
-    }
-  else if (saved < want)
-    {
-      fprintf (stderr, "only %d/%d finger frames captured\n", saved, want);
-      return 7;
-    }
-  return 0;
+  return rc;
 }

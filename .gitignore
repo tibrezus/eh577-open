@@ -1,7 +1,16 @@
-libfprint/
+# Biometric frame data — NEVER commit (also enforced by
+# tools/check-no-biometrics.sh via pre-commit hook + CI)
 captures/
+corpus/
 *.pgm
+*.ppm
 *.raw
+*.wsq
+*.bin
+*.dat
+
+# build artifacts
+libfprint/
 *.so
 *.o
 build/
