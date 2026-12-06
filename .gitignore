@@ -14,3 +14,5 @@ libfprint/
 *.so
 *.o
 build/
+captures/
+capture_frames
