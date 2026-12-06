@@ -16,7 +16,7 @@
  *   version 1                1 byte
  *   gallery count n          1 byte  (<= EH577_OPEN_ENROLL_FRAMES)
  *   reserved                 2 bytes
- *   frames  n x 3990 bytes   raw 8bpp 70x57 captures
+ *   frames  n x 3990 bytes   raw 8bpp 70x57 captures, BACKGROUND-FLATTENED
  *
  * Tunables (env, read at each call for experimentation):
  *   EH577_OPEN_MATCH_TH   verify threshold on best BLPOC peak (default 0.50)
@@ -42,6 +42,17 @@ static uint8_t     gallery_raw[EH577_OPEN_ENROLL_FRAMES][POC_W * POC_H];
 static int         gallery_n = 0;
 static int         enroll_active = 0;
 
+/* ---------------------------------------------------------------- */
+/* Background flattening (local contrast normalization)               */
+/*                                                                    */
+/* Presses land with uneven pressure: a smooth brightness gradient    */
+/* across the pad shifts the global normalization and dominates the   */
+/* low end of the spectrum. Subtracting a local window mean (integral */
+/* image, O(1) per pixel) re-centers every neighborhood at 128, so    */
+/* poc_prepare sees ridges, not lighting drift.                       */
+/* ---------------------------------------------------------------- */
+
+
 static double
 env_th (const char *name, double def)
 {
@@ -58,6 +69,39 @@ band_radius (void)
   return b;
 }
 
+#define EH577_FLATTEN_WIN 9    /* odd; ~1.3 ridge periods */
+
+static void
+flatten_frame (const uint8_t *in, uint8_t *out)
+{
+  static long ii[POC_W + 1][POC_H + 1];   /* integral image, not thread-safe */
+  int r2 = EH577_FLATTEN_WIN / 2;
+  int w = POC_W, h = POC_H;
+
+  for (int x = 0; x <= w; x++) ii[x][0] = 0;
+  for (int y = 0; y <= h; y++) ii[0][y] = 0;
+  for (int y = 0; y < h; y++)
+    for (int x = 0; x < w; x++)
+      ii[x + 1][y + 1] = in[y * w + x]
+                         + ii[x][y + 1] + ii[x + 1][y] - ii[x][y];
+
+  for (int y = 0; y < h; y++)
+    for (int x = 0; x < w; x++)
+      {
+        int x0 = x - r2 < 0 ? 0 : x - r2;
+        int y0 = y - r2 < 0 ? 0 : y - r2;
+        int x1 = x + r2 >= w ? w - 1 : x + r2;
+        int y1 = y + r2 >= h ? h - 1 : y + r2;
+        long area = (long) (x1 - x0 + 1) * (y1 - y0 + 1);
+        long sum = ii[x1 + 1][y1 + 1] - ii[x0][y1 + 1]
+                   - ii[x1 + 1][y0] + ii[x0][y0];
+        int v = 128 + (int) in[y * w + x] - (int) (sum / area);
+        if (v < 0) v = 0;
+        if (v > 255) v = 255;
+        out[y * w + x] = (uint8_t) v;
+      }
+}
+
 /* ---------------------------------------------------------------- */
 /* Enrollment                                                        */
 /* ---------------------------------------------------------------- */
@@ -70,14 +114,19 @@ eh577_matcher_enroll_begin (void)
 }
 
 static int
-already_stored (const poc_spectrum *spec)
+already_stored (const uint8_t *flat_frame)
 {
   double dup_th = env_th ("EH577_OPEN_DUP_TH", 0.55);
   int    band   = band_radius ();
-  for (int i = 0; i < gallery_n; i++)
-    if (poc_peak (spec, &gallery[i], band) > dup_th)
-      return 1;
-  return 0;
+  static const int rots[] = EH577_OPEN_ROTS_DEFAULT;
+  const int n_rots = (int) (sizeof rots / sizeof rots[0]);
+
+  if (gallery_n == 0)
+    return 0;
+  /* rotation-searched best peak: re-tilted re-presses of a stored position
+   * must count as duplicates, not new placements */
+  return poc_gallery_best (gallery, gallery_n, flat_frame,
+                           band, rots, n_rots) > dup_th;
 }
 
 int
@@ -89,17 +138,17 @@ eh577_matcher_enroll_update (const uint8_t *frame)
   if (gallery_n >= EH577_OPEN_ENROLL_FRAMES)
     return 0;   /* full; caller should commit */
 
-  if (!poc_finger_present (frame))
+  if (!poc_finger_present (frame))   /* gate on the RAW frame */
     return 2;
 
-  poc_spectrum spec;
-  poc_prepare (frame, &spec);
+  static uint8_t flat[POC_W * POC_H];
+  flatten_frame (frame, flat);
 
-  if (already_stored (&spec))
+  if (already_stored (flat))
     return 2;   /* duplicate of an existing position */
 
-  gallery[gallery_n] = spec;
-  memcpy (gallery_raw[gallery_n], frame, POC_W * POC_H);
+  poc_prepare (flat, &gallery[gallery_n]);
+  memcpy (gallery_raw[gallery_n], flat, POC_W * POC_H);
   gallery_n++;
 
   if (gallery_n >= EH577_OPEN_ENROLL_FRAMES)
@@ -176,9 +225,11 @@ eh577_matcher_verify (const uint8_t *blob, size_t len,
   if (blob_gallery (blob, len, frames, &n) != 0)
     return -1;
 
-  if (!poc_finger_present (frame))
+  if (!poc_finger_present (frame))   /* gate on the RAW frame */
     return 0;
 
+  static uint8_t flat[POC_W * POC_H];
+  flatten_frame (frame, flat);
   double match_th = env_th ("EH577_OPEN_MATCH_TH", 0.50);
   int    band     = band_radius ();
 
@@ -188,6 +239,6 @@ eh577_matcher_verify (const uint8_t *blob, size_t len,
   for (int i = 0; i < n; i++)
     poc_prepare (frames[i], &gallery_spec[i]);
 
-  double best = poc_gallery_best (gallery_spec, n, frame, band, rots, n_rots);
+  double best = poc_gallery_best (gallery_spec, n, flat, band, rots, n_rots);
   return best > match_th ? 1 : 0;
 }
