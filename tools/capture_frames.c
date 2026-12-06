@@ -26,7 +26,7 @@
  *
  * Quality gate (corpus mode): a frame is kept when
  *   - it is a full 3990-byte grab (short reads = idle/no integration),
- *   - mean level in [100, 250]  (finger on pad, not blown out),
+ *   - mean level in [15, 250] (dark-mode frames ok — std gate carries presence)  (finger on pad, not blown out),
  *   - stddev >= 12              (ridge texture present, not flat),
  *   - saturated pixels (< 250)  below 30% (no overexposure patches).
  *
@@ -50,7 +50,7 @@
 #define TOOL_VERSION      "0.2"
 #define BULK_TIMEOUT      5000
 #define DRAIN_LEN         4096   /* >= max response (3990) so any IN drains fully */
-#define GATE_MEAN_MIN     100
+#define GATE_MEAN_MIN     15
 #define GATE_MEAN_MAX     250
 #define GATE_STD_MIN      12.0
 #define GATE_SAT_MAX_PCT  30.0
@@ -291,6 +291,7 @@ run_corpus (const char *label, const char *outdir, int want,
       saved++;
       printf ("    keep #%02d: mean=%.0f std=%.1f sat=%.1f%%\n",
               saved - 1, mean, std, sat);
+      fflush (stdout);
     }
 
   /* manifest — metadata only (no biometric content), but it lives inside the
