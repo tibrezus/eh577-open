@@ -21,7 +21,7 @@ jobs:
         run: |
           sudo apt-get update -q
           sudo apt-get install -y --no-install-recommends \
-            gcc meson ninja-build python3 pkg-config \
+            gcc g++ meson ninja-build python3 pkg-config \
             libglib2.0-dev libusb-1.0-0-dev libnss3-dev libgusb-dev \
             libgudev-1.0-dev libpixman-1-dev
       - name: Unit tests (matcher, no device needed)
