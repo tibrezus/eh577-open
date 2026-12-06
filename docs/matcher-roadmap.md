@@ -1,0 +1,54 @@
+# Matcher roadmap: from BLPOC baseline to a security-grade open matcher
+
+The EH577's 70×57 px frame (~6–8 ridges, 1–3 minutiae) is below the usable
+range of every generic open matcher tested against it. The numbers below are
+from OMGrant's published evaluation methodology
+([matcher-evaluation.md](https://github.com/OMGrant/eh577-libfprint/blob/main/docs/matcher-evaluation.md));
+reproduce them on your own corpus with `tools/capture_frames`.
+
+## Where the baseline stands
+
+| Matcher | rank-1 (3 fingers, chance 33%) | EER (cross-session) | verdict |
+|---|---|---|---|
+| POC/BLPOC (`matcher_poc.c`) | 66% | ~35–38% | real signal, **not usable for security** |
+| SIGFM/SIFT | 23–42% (≈ chance) | ~50% | no discriminative power here |
+| NBIS/BOZORTH3 | — | — | not viable (too few minutiae) |
+| vendor engine | works | unaudited | what we're replacing |
+
+Same-session BLPOC is deceptively good (genuine 0.70–0.84 vs impostor ~0.06,
+EER ≈ 0%): the collapse happens **cross-session** (genuine drops to ~0.43,
+impostor rises to ~0.35 — overlap).
+
+## The plan
+
+1. **Corpus first.** `tools/capture_frames` + multiple fingers × multiple
+   sessions (separate presses). Cross-session splits are mandatory in every
+   eval from here on. Frames are biometric data: local only.
+2. **Fix the capture-side variance.** Normalize per-frame (CLAHE/contrast),
+   align by ridge-flow orientation field before matching; add the POC
+   rotation search to the *enroll* dedup path (currently dup-only). Cheap,
+   incremental, measurable against the corpus.
+3. **Deep-descriptor backend** (`eh577_matcher.h` API, new backend):
+   - Model class: fixed-length embedding (DeepPrint / FDD [arXiv:2311.18576]
+     / IFViT [arXiv:2404.08237] family), cosine score on-device.
+   - Domain gap: public datasets (FVC, NIST SD 301/302, IIIT-D) are full-size
+     500+ dpi prints. Simulate EH577 geometry by cropping to ~6–8 ridge
+     windows with per-crop placement variation; fine-tune on real EH577
+     frames for the tail.
+   - Deployment constraint: libfprint drivers are in-process and dependency-
+     light. Embed a compact model in a small C runtime (ggml/ncnn class) —
+     no ONNX/Python deps. Model file ships in-repo or via fpi-data-style
+     install; inference ~ms-scale at 70×57.
+   - Acceptance bar: cross-session EER ≤ 5% on a ≥3-finger, ≥4-session
+     corpus before it replaces the vendor matcher in daily use; report FAR
+     at fixed FRR, never a single threshold.
+4. **Upstream path.** Once a backend clears the bar, propose `eh577` to
+   upstream libfprint (capture code is already in the shape upstream expects;
+   matcher choice is the discussion point).
+
+## Honest disclaimer
+
+The BLPOC backend exists so the whole pipeline (driver → fpi-data blob →
+verify) is exercised end-to-end by unit tests and CI while the real matcher
+is developed. It is NOT a secure matcher cross-session; do not use this
+driver as sole auth factor yet.

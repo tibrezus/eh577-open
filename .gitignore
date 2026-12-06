@@ -1,0 +1,7 @@
+libfprint/
+captures/
+*.pgm
+*.raw
+*.so
+*.o
+build/

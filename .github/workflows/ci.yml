@@ -1,0 +1,54 @@
+name: ci
+on:
+  push:
+    branches: [main]
+  pull_request:
+  workflow_dispatch:
+
+jobs:
+  # Matrix over libfprint refs: pinned stable + forward-compat.
+  build-test:
+    runs-on: self-hosted
+    strategy:
+      fail-fast: false
+      matrix:
+        libfprint-ref: [v1.94.10, master]
+    name: build (libfprint ${{ matrix.libfprint-ref }})
+    steps:
+      - uses: actions/checkout@v4
+      - name: Unit tests (matcher, no device needed)
+        run: bash tests/run.sh
+      - name: Build driver against libfprint ${{ matrix.libfprint-ref }}
+        run: LIBFPRINT_REF=${{ matrix.libfprint-ref }} ./build-open.sh
+      - name: Keep build tree for the device job on the same runner
+        run: tar -czf libfprint-build.tar.gz -C libfprint build/libfprint/libfprint-2.so.2.0.0 build/examples
+      - uses: actions/upload-artifact@v4
+        with:
+          name: libfprint-eh577-open-${{ matrix.libfprint-ref }}
+          path: libfprint-build.tar.gz
+          retention-days: 7
+
+  # Device-in-the-loop smoke: runs only on runners that actually have the
+  # EH577 (1c7a:0577). No finger press needed — validates USB claim, the
+  # 99-command init, and frame drain (protocol sync) end to end.
+  device-smoke:
+    runs-on: self-hosted
+    steps:
+      - uses: actions/checkout@v4
+      - name: Detect EH577 sensor
+        id: detect
+        run: |
+          if lsusb | grep -qi '1c7a:0577'; then
+            echo "present=true" >> "$GITHUB_OUTPUT"
+          else
+            echo "present=false" >> "$GITHUB_OUTPUT"
+            echo "::notice::No EH577 on this runner — smoke skipped"
+          fi
+      - name: Build capture tool
+        if: steps.detect.outputs.present == 'true'
+        run: |
+          mkdir -p tools/bin
+          cc -O2 -Wall -Wextra -o tools/bin/capture_frames tools/capture_frames.c -lusb-1.0
+      - name: USB / protocol smoke (no finger required)
+        if: steps.detect.outputs.present == 'true'
+        run: tools/bin/capture_frames smoke --frames 3
