@@ -16,6 +16,14 @@ jobs:
     name: build (libfprint ${{ matrix.libfprint-ref }})
     steps:
       - uses: actions/checkout@v4
+      # ARC pods use the bare actions-runner image — no compiler toolchain.
+      - name: Install build toolchain
+        run: |
+          sudo apt-get update -q
+          sudo apt-get install -y --no-install-recommends \
+            gcc meson ninja-build python3 pkg-config \
+            libglib2.0-dev libusb-1.0-0-dev libnss3-dev libgusb-dev \
+            libgudev-1.0-dev libpixman-1-dev
       - name: Unit tests (matcher, no device needed)
         run: bash tests/run.sh
       - name: Build driver against libfprint ${{ matrix.libfprint-ref }}
@@ -38,7 +46,7 @@ jobs:
       - name: Detect EH577 sensor
         id: detect
         run: |
-          if lsusb | grep -qi '1c7a:0577'; then
+          if command -v lsusb >/dev/null 2>&1 && lsusb | grep -qi '1c7a:0577'; then
             echo "present=true" >> "$GITHUB_OUTPUT"
           else
             echo "present=false" >> "$GITHUB_OUTPUT"
