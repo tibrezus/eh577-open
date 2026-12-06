@@ -188,6 +188,23 @@ main (void)
   check (eh577_matcher_verify (blob, blen, finger_b[0]) == 0,
          "verify: different finger rejected");
 
+  /* pressure-gradient robustness: same print with a brightness ramp across
+   * the pad. Raw POC drops on the gradient; the matcher flattens it away. */
+  static uint8_t ramped[NFRAMES];
+  memcpy (ramped, finger_a[2], NFRAMES);
+  for (int y = 0; y < H; y++)
+    for (int x = 0; x < W; x++)
+      {
+        int v = ramped[y * W + x] + 40 * (x - W / 2) / (W / 2);
+        if (v < 0) v = 0;
+        if (v > 255) v = 255;
+        ramped[y * W + x] = (uint8_t) v;
+      }
+  double raw_drop = peak_between (finger_a[2], ramped);
+  printf ("     (info) raw same-print peak with gradient: %.3f\n", raw_drop);
+  check (eh577_matcher_verify (blob, blen, ramped) == 1,
+         "verify: pressure-gradient frame matches after flattening");
+
   check (eh577_matcher_verify (blob, blen - 1, finger_a[0]) == -1,
          "verify: truncated blob rejected");
 
