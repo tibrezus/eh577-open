@@ -17,3 +17,5 @@ build/
 captures/
 capture_frames
 score_poc
+training/datasets/
+training/runs/
