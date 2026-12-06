@@ -53,7 +53,7 @@ PY
 echo "==> configuring + building (only the eh577 driver)"
 RECONF=""; [ -d "$LFP/build" ] && RECONF="--reconfigure"
 meson setup "$LFP/build" "$LFP" $RECONF \
-    -Ddrivers=eh577 -Dgtk-examples=false -Ddoc=false -Dintrospection=false >/dev/null
+    -Ddrivers=eh577 -Dgtk-examples=false -Ddoc=false -Dintrospection=false
 ninja -C "$LFP/build" libfprint/libfprint-2.so.2.0.0 examples/enroll examples/verify
 
 echo
