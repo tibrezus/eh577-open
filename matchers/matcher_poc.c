@@ -5,10 +5,12 @@
  * Copyright (C) 2026 Tiberiu Rezus — LGPL-2.1-or-later.
  * Built on poc_match.{c,h} (Grant Garrison, LGPL-2.1-or-later); no vendor code.
  *
- * HONEST STATUS (see docs/matcher-roadmap.md): BLPOC on 70x57 frames has real
- * same-session signal but degrades cross-session (EER ~35-38% in the
- * evaluation this design was taken from). This backend is the *plumbing
- * baseline* — the roadmap target is a deep-descriptor backend behind the same
+ * HONEST STATUS (see docs/matcher-roadmap.md, eval/report.md): BLPOC on
+ * 70x57 frames has real within-press signal (d'=5.2) but collapses
+ * cross-press (genuine 0.125 vs impostor 0.116, d'=0.4, EER ~30%),
+ * measured on our own corpus — matching the vendor-derived estimate of
+ * ~35-38% cross-session EER. This backend is the *plumbing baseline* —
+ * the roadmap target is a deep-descriptor backend behind the same
  * interface. Do not trust it for security-sensitive auth yet.
  *
  * Template blob layout (little-endian, versioned):
@@ -22,6 +24,13 @@
  *   EH577_OPEN_MATCH_TH   verify threshold on best BLPOC peak (default 0.50)
  *   EH577_OPEN_DUP_TH     enroll duplicate threshold          (default 0.55)
  *   EH577_OPEN_BAND       BLPOC band radius                   (default 48)
+ *
+ * MEASURED (corpus 2026-12-06, eval/report.md): within-press pairs separate
+ * cleanly (d'=5.2; DUP_TH 0.55 -> FAR 0.0%, FRR 11%), but CROSS-PRESS pairs
+ * — the actual authentication event — do not (genuine 0.125 vs impostor
+ * 0.116, d'=0.4, EER ~30%). MATCH_TH is therefore a within-press gate, NOT
+ * an authentication threshold. The driver is not authentication-grade until
+ * the deep-descriptor backend (issue #4) replaces the matcher core.
  */
 #include "eh577_matcher.h"
 #include "poc_match.h"
@@ -43,13 +52,9 @@ static int         gallery_n = 0;
 static int         enroll_active = 0;
 
 /* ---------------------------------------------------------------- */
-/* Background flattening (local contrast normalization)               */
-/*                                                                    */
-/* Presses land with uneven pressure: a smooth brightness gradient    */
-/* across the pad shifts the global normalization and dominates the   */
-/* low end of the spectrum. Subtracting a local window mean (integral */
-/* image, O(1) per pixel) re-centers every neighborhood at 128, so    */
-/* poc_prepare sees ridges, not lighting drift.                       */
+/* Background flattening now lives in poc_match.c as poc_flatten()    */
+/* (shared with tools/score_poc so offline scoring matches the        */
+/* driver exactly).                                                   */
 /* ---------------------------------------------------------------- */
 
 
@@ -69,38 +74,6 @@ band_radius (void)
   return b;
 }
 
-#define EH577_FLATTEN_WIN 9    /* odd; ~1.3 ridge periods */
-
-static void
-flatten_frame (const uint8_t *in, uint8_t *out)
-{
-  static long ii[POC_W + 1][POC_H + 1];   /* integral image, not thread-safe */
-  int r2 = EH577_FLATTEN_WIN / 2;
-  int w = POC_W, h = POC_H;
-
-  for (int x = 0; x <= w; x++) ii[x][0] = 0;
-  for (int y = 0; y <= h; y++) ii[0][y] = 0;
-  for (int y = 0; y < h; y++)
-    for (int x = 0; x < w; x++)
-      ii[x + 1][y + 1] = in[y * w + x]
-                         + ii[x][y + 1] + ii[x + 1][y] - ii[x][y];
-
-  for (int y = 0; y < h; y++)
-    for (int x = 0; x < w; x++)
-      {
-        int x0 = x - r2 < 0 ? 0 : x - r2;
-        int y0 = y - r2 < 0 ? 0 : y - r2;
-        int x1 = x + r2 >= w ? w - 1 : x + r2;
-        int y1 = y + r2 >= h ? h - 1 : y + r2;
-        long area = (long) (x1 - x0 + 1) * (y1 - y0 + 1);
-        long sum = ii[x1 + 1][y1 + 1] - ii[x0][y1 + 1]
-                   - ii[x1 + 1][y0] + ii[x0][y0];
-        int v = 128 + (int) in[y * w + x] - (int) (sum / area);
-        if (v < 0) v = 0;
-        if (v > 255) v = 255;
-        out[y * w + x] = (uint8_t) v;
-      }
-}
 
 /* ---------------------------------------------------------------- */
 /* Enrollment                                                        */
@@ -142,7 +115,7 @@ eh577_matcher_enroll_update (const uint8_t *frame)
     return 2;
 
   static uint8_t flat[POC_W * POC_H];
-  flatten_frame (frame, flat);
+  poc_flatten (frame, flat);
 
   if (already_stored (flat))
     return 2;   /* duplicate of an existing position */
@@ -229,7 +202,7 @@ eh577_matcher_verify (const uint8_t *blob, size_t len,
     return 0;
 
   static uint8_t flat[POC_W * POC_H];
-  flatten_frame (frame, flat);
+  poc_flatten (frame, flat);
   double match_th = env_th ("EH577_OPEN_MATCH_TH", 0.50);
   int    band     = band_radius ();
 

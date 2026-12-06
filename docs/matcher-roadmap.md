@@ -1,8 +1,10 @@
 # Matcher roadmap: from BLPOC baseline to a security-grade open matcher
 
 The EH577's 70×57 px frame (~6–8 ridges, 1–3 minutiae) is below the usable
-range of every generic open matcher tested against it. The numbers below are
-from OMGrant's published evaluation methodology
+range of every generic open matcher tested against it. Numbers marked
+**[measured]** come from our own 360-frame corpus (3 fingers × 4 sessions,
+2026-12-06) via `eval/corpus_eval.py` — see `eval/report.md`. Other numbers
+are from OMGrant's published evaluation methodology
 ([matcher-evaluation.md](https://github.com/OMGrant/eh577-libfprint/blob/main/docs/matcher-evaluation.md));
 reproduce them on your own corpus with `tools/capture_frames`.
 
@@ -10,14 +12,18 @@ reproduce them on your own corpus with `tools/capture_frames`.
 
 | Matcher | rank-1 (3 fingers, chance 33%) | EER (cross-session) | verdict |
 |---|---|---|---|
-| POC/BLPOC (`matcher_poc.c`) | 66% | ~35–38% | real signal, **not usable for security** |
+| POC/BLPOC (`matcher_poc.c`) | 66% | ~35–38% inherited / **30–37% [measured]** | real signal, **not usable for security** |
 | SIGFM/SIFT | 23–42% (≈ chance) | ~50% | no discriminative power here |
 | NBIS/BOZORTH3 | — | — | not viable (too few minutiae) |
 | vendor engine | works | unaudited | what we're replacing |
 
-Same-session BLPOC is deceptively good (genuine 0.70–0.84 vs impostor ~0.06,
-EER ≈ 0%): the collapse happens **cross-session** (genuine drops to ~0.43,
-impostor rises to ~0.35 — overlap).
+**[measured]** Same-press BLPOC is deceptively good (within-press genuine
+0.78 vs impostor 0.12, d′ = 5.2 — enroll duplicate detection is solid).
+The collapse is **cross-press**: session-start frames of the same finger
+correlate no better than impostors (0.125 vs 0.116, d′ = 0.4, EER ≈ 30%,
+FAR@FRR1% = 1.0). No threshold fixes this; band sweep 8→48 confirms it
+(best d′ 0.55 at band 24, still ≈ chance). `MATCH_TH` is therefore
+documented as a within-press gate, not an authentication threshold.
 
 ## The plan
 

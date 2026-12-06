@@ -18,6 +18,12 @@ void poc_prepare(const uint8_t img[POC_W*POC_H], poc_spectrum *out);
 /* Is a finger present in this frame? (mean-level gate, matches capture behavior.) */
 int  poc_finger_present(const uint8_t img[POC_W*POC_H]);
 
+/* Background flattening: subtract a 9x9 local window mean (integral image,
+ * O(1)/pixel) and re-center at 128, so poc_prepare sees ridges, not the
+ * smooth pressure/lighting gradient a press puts across the pad. Not
+ * thread-safe (static integral-image buffer). */
+void poc_flatten(const uint8_t in[POC_W*POC_H], uint8_t out[POC_W*POC_H]);
+
 /* BLPOC peak between two prepared spectra. band_radius in [1..POC_PAD/2];
  * POC_PAD/2 == full band (plain POC). Returns peak height (~1.0 == identical). */
 double poc_peak(const poc_spectrum *a, const poc_spectrum *b, int band_radius);
