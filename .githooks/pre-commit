@@ -1,0 +1,4 @@
+#!/usr/bin/env bash
+# pre-commit hook — blocks biometric data from being committed.
+# Activate with: git config core.hooksPath .githooks
+exec bash "$(dirname "$0")/../tools/check-no-biometrics.sh" --staged

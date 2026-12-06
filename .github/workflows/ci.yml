@@ -6,6 +6,15 @@ on:
   workflow_dispatch:
 
 jobs:
+  # Hard privacy guard: fingerprint frames are biometric data and must
+  # never be committed. Runs on every push/PR.
+  privacy-guard:
+    runs-on: self-hosted
+    steps:
+      - uses: actions/checkout@v4
+      - name: No biometric-looking files tracked
+        run: bash tools/check-no-biometrics.sh
+
   # Matrix over libfprint refs: pinned stable + forward-compat.
   build-test:
     runs-on: self-hosted
