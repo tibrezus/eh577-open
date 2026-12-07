@@ -1,13 +1,14 @@
 #!/usr/bin/env python3
 """make_synth_weights.py — header-valid synthetic embed.f32.bin for CI.
 
-Produces the EXACT export layout (names, counts, fp32 LE) with random
+Produces the EXACT export layout (names, counts, fp32 LE) with pseudo-random
 values, so runtime/embed.c's header validation and forward pass run
-without any trained weights. Trained weights stay local (like all
-training artifacts); shipping model binaries in-repo is a later
-decision (see docs/matcher-roadmap.md).
+without any trained weights. stdlib-only (ARC pods have no numpy).
+Trained weights stay local (like all training artifacts); shipping model
+binaries in-repo is a later decision (see docs/matcher-roadmap.md).
 """
-import numpy as np
+import struct
+import sys
 
 ORDER = [
     ("conv1.weight", (16, 1, 3, 3)),
@@ -26,24 +27,33 @@ ORDER = [
 ]
 
 
+def lcg_floats(n, seed):
+    s = seed
+    for _ in range(n):
+        s = (1103515245 * s + 12345) % (1 << 31)
+        yield (s % 2001 - 1000) / 1000.0 * 0.05   # small values, ~±0.05
+
+
 def main():
-    import sys
     dst = sys.argv[1] if len(sys.argv) > 1 else "/tmp/embed_synth.f32.bin"
-    rng = np.random.default_rng(20261207)
     header = "EH577EMBED1\n"
     parts = []
-    for name, shape in ORDER:
-        arr = rng.standard_normal(shape).astype(np.float32)
+    total = 0
+    for i, (name, shape) in enumerate(ORDER):
+        n = 1
+        for d in shape:
+            n *= d
+        total += n
+        vals = list(lcg_floats(n, 20261207 + i))
         if name.endswith("running_var"):
-            arr = np.abs(arr) + 0.1          # positive variance
-        header += f"{name} {arr.size}\n"
-        parts.append(arr.tobytes())
+            vals = [abs(v) + 0.1 for v in vals]   # positive variance
+        header += f"{name} {n}\n"
+        parts.append(struct.pack(f"<{n}f", *vals))
     with open(dst, "wb") as f:
         f.write(header.encode() + b"\0\0\0\0")
         for p in parts:
             f.write(p)
-    print(f"wrote {dst}: {sum(np.prod(s) for _, s in ORDER)} fp32 params "
-          f"({sum(np.prod(s) for _, s in ORDER) * 4 // 1024} KiB)")
+    print(f"wrote {dst}: {total} fp32 params ({total * 4 // 1024} KiB)")
 
 
 if __name__ == "__main__":
