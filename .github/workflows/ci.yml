@@ -15,14 +15,16 @@ jobs:
       - name: No biometric-looking files tracked
         run: bash tools/check-no-biometrics.sh
 
-  # Matrix over libfprint refs: pinned stable + forward-compat.
+  # Matrix over libfprint refs x matcher backend: pinned stable + forward-compat,
+  # BLPOC baseline + deep-descriptor backend (both must graft-build).
   build-test:
     runs-on: self-hosted
     strategy:
       fail-fast: false
       matrix:
         libfprint-ref: [v1.94.10, master]
-    name: build (libfprint ${{ matrix.libfprint-ref }})
+        backend: [poc, embed]
+    name: build (libfprint ${{ matrix.libfprint-ref }}, ${{ matrix.backend }} matcher)
     steps:
       - uses: actions/checkout@v4
       # ARC pods use the bare actions-runner image — no compiler toolchain.
@@ -36,12 +38,12 @@ jobs:
       - name: Unit tests (matcher, no device needed)
         run: bash tests/run.sh
       - name: Build driver against libfprint ${{ matrix.libfprint-ref }}
-        run: LIBFPRINT_REF=${{ matrix.libfprint-ref }} ./build-open.sh
+        run: LIBFPRINT_REF=${{ matrix.libfprint-ref }} EH577_BACKEND=${{ matrix.backend }} ./build-open.sh
       - name: Keep build tree for the device job on the same runner
         run: tar -czf libfprint-build.tar.gz -C libfprint build/libfprint/libfprint-2.so.2.0.0 build/examples
       - uses: actions/upload-artifact@v4
         with:
-          name: libfprint-eh577-open-${{ matrix.libfprint-ref }}
+          name: libfprint-eh577-open-${{ matrix.libfprint-ref }}-${{ matrix.backend }}
           path: libfprint-build.tar.gz
           retention-days: 7
 
