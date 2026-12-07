@@ -69,6 +69,15 @@ class Embed:
             out[o] = acc
         return out
 
+    @staticmethod
+    def pool2(x):
+        """torch MaxPool2d(2) exact: non-overlapping 2x2 maxima, floor dims
+        (57 -> 28 drops the last row; x[:, ::2, ::2] would keep it)."""
+        H, W = x.shape[1], x.shape[2]
+        xp = x[:, :H // 2 * 2, :W // 2 * 2]
+        return np.maximum.reduce([xp[:, 0::2, 0::2], xp[:, 0::2, 1::2],
+                                  xp[:, 1::2, 0::2], xp[:, 1::2, 1::2]])
+
     def embed(self, frame_u8):
         x = frame_u8.astype(np.float32) / 255.0
         x = (x - 0.5019) / 0.29
@@ -84,7 +93,7 @@ class Embed:
             x = g[:, None, None] * x + b[:, None, None]
             x = np.maximum(x, 0.0)
             if layer < 4:
-                x = x[:, ::2, ::2]
+                x = self.pool2(x)
         z = x.mean(axis=(1, 2))                       # global avg pool
         z = self.w["fc.weight"] @ z                   # [128]
         n = np.linalg.norm(z)

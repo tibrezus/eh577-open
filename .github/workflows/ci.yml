@@ -45,6 +45,26 @@ jobs:
           path: libfprint-build.tar.gz
           retention-days: 7
 
+  # C embedding runtime: compiles, loads synthetic weights, self-consistency.
+  runtime-bench:
+    runs-on: self-hosted
+    steps:
+      - uses: actions/checkout@v4
+      - name: Install build toolchain
+        run: |
+          sudo apt-get update -q
+          sudo apt-get install -y --no-install-recommends gcc python3
+      - name: Synthetic weight blob (export layout, random values)
+        run: python3 runtime/make_synth_weights.py /tmp/embed_synth.f32.bin
+      - name: Build + run runtime bench
+        run: |
+          cc -O2 -Wall -Wextra -o /tmp/embed_bench runtime/embed.c runtime/embed_bench.c -lm
+          /tmp/embed_bench /tmp/embed_synth.f32.bin 20
+      - name: Header validation rejects a wrong blob
+        run: |
+          head -c 64 /dev/urandom > /tmp/garbage.bin
+          ! /tmp/embed_bench /tmp/garbage.bin 1
+
   # Device-in-the-loop smoke: runs only on runners that actually have the
   # EH577 (1c7a:0577). No finger press needed — validates USB claim, the
   # 99-command init, and frame drain (protocol sync) end to end.
