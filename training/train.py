@@ -25,7 +25,7 @@ import time
 import numpy as np
 
 sys.path.insert(0, os.path.dirname(__file__))
-from simulate_crops import (load_fvc_pool, finger_anchors,
+from simulate_crops import (load_fvc_pool, load_pool, finger_anchors,
                             simulate_crop, FRAME_H, FRAME_W)
 
 
@@ -115,6 +115,8 @@ def main():
     ap.add_argument("--out", default=os.path.join(
         os.path.dirname(__file__), "runs"))
     ap.add_argument("--seed", type=int, default=42)
+    ap.add_argument("--source", choices=["fvc", "sd302", "both"], default="both",
+                    help="which public sources feed training (ablation knob)")
     args = ap.parse_args()
 
     import torch
@@ -125,7 +127,13 @@ def main():
     rng = random.Random(args.seed)
     np.random.seed(args.seed)
 
-    pool = load_fvc_pool(args.datasets)
+    if args.source == "fvc":
+        pool = load_fvc_pool(args.datasets)
+    elif args.source == "sd302":
+        from load_sd302 import load_sd302_pool
+        pool = load_sd302_pool(args.datasets)
+    else:
+        pool = load_pool(args.datasets)
     cents = finger_anchors(pool)
     by_finger = {}
     for i, (f, _) in enumerate(pool):

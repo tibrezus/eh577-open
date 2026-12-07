@@ -19,4 +19,6 @@ capture_frames
 score_poc
 training/datasets/
 training/runs/
+training/runs_*/
+testing placeholder REMOVE ME
 training/__pycache__/

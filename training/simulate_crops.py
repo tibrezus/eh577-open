@@ -37,6 +37,19 @@ FRAME_W, FRAME_H = 70, 57
 FLATTEN_WIN = 9  # match POC_FLATTEN_WIN in matchers/poc_match.c
 
 
+def load_pool(datasets_dir, want_sd302=True):
+    """[(finger_id, PIL.Image L)] from FVC set-B and, when present, SD 302
+    (see load_sd302 for why SD 302 class ids exclude the capture device)."""
+    pool = load_fvc_pool(datasets_dir)
+    if want_sd302:
+        try:
+            from load_sd302 import load_sd302_pool
+            pool = pool + load_sd302_pool(datasets_dir)
+        except ImportError:
+            pass
+    return pool
+
+
 def load_fvc_pool(datasets_dir):
     """Extract FVC set-B zips -> [(finger_id, PIL.Image L), ...]."""
     pool = []

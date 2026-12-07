@@ -38,9 +38,12 @@ documented as a within-press gate, not an authentication threshold.
    - Model class: fixed-length embedding (DeepPrint / FDD [arXiv:2311.18576]
      / IFViT [arXiv:2404.08237] family), cosine score on-device.
    - Domain gap: public datasets (FVC, NIST SD 301/302, IIIT-D) are full-size
-     500+ dpi prints. Simulate EH577 geometry by cropping to ~6–8 ridge
-     windows with per-crop placement variation; fine-tune on real EH577
-     frames for the tail.
+     500+ dpi prints. Simulate EH577 geometry by cropping to the sensor's
+     actual field of view — MEASURED: a 70 px frame spans ~3-4 ridge periods
+     (~7 px period), NOT the 6-8 windows this roadmap originally guessed;
+     `training/measure_scale.py` is the check. Fine-tune on real EH577
+     frames for the tail — MEASURED HARMFUL at 3 fingers (see
+     training/STATUS.md); do not fine-tune on a tiny corpus.
    - Deployment constraint: libfprint drivers are in-process and dependency-
      light. Embed a compact model in a small C runtime (ggml/ncnn class) —
      no ONNX/Python deps. Model file ships in-repo or via fpi-data-style
