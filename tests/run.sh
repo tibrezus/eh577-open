@@ -54,3 +54,14 @@ PY
 
 # eval harness plumbing (synthetic corpus, no biometrics)
 SCORE_POC="$OUT/score_poc" python3 eval/corpus_eval.py --selftest
+
+# deep-descriptor backend: synthetic weights (exact export layout), device-free
+cc -O2 -Wall -Wextra -I matchers -I runtime -I driver \
+   tests/test_embed_matcher.c matchers/matcher_embed.c runtime/embed.c \
+   matchers/poc_match.c -lm -o "$OUT/test_embed_matcher"
+
+python3 runtime/make_synth_weights.py "$OUT/embed_synth.f32.bin"
+# two processes: the runtime caches weight loading (including failure) per
+# process, so the fail-closed half runs standalone first.
+"$OUT/test_embed_matcher" no-weights
+EH577_TEST_MODEL="$OUT/embed_synth.f32.bin" "$OUT/test_embed_matcher"

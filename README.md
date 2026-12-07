@@ -14,8 +14,10 @@ but it **ships zero vendor bytes** (no EgisTec DLL, no Microsoft downloads).
 
 ```
 driver/     libfprint driver (capture/transport) + eh577_matcher.h API
-matchers/   matcher backends behind the API:
+matchers/   matcher backends behind the API (pick one at build time):
               matcher_poc.c  BLPOC baseline (works, NOT security-grade yet)
+              matcher_embed.c deep-descriptor backend + runtime/embed.c (C
+                             inference, 446 KiB weights, experimental)
 tools/      capture_frames — corpus collection + CI device smoke; score_poc — BLPOC pair scorer
             eval/corpus_eval.py — EER/d′/FAR harness over a local corpus
 tests/      device-free unit tests (matcher mechanics, blob round-trip, scorer smoke)
@@ -29,7 +31,7 @@ docs/       protocol notes, matcher roadmap, evaluation references
 | USB transport / init / frame capture | **solid** — proven protocol (EH575 family), 99-command init, arm/grab/disarm |
 | libfprint integration (enroll/verify flows) | **works** — both with the vendor matcher and the open baseline |
 | Open matcher: BLPOC baseline | **mechanics solid, security NO** — within-press d′=5.2 but cross-press collapses to chance (d′=0.4, EER ~30%) — **[measured, eval/report.md](eval/report.md)** |
-| Open matcher: deep-descriptor | **roadmap** — see [docs/matcher-roadmap.md](docs/matcher-roadmap.md); the same `eh577_matcher.h` API, drop-in backend |
+| Open matcher: deep-descriptor | **built, experimental, security NO** — `EH577_BACKEND=embed`, gallery-best d′=0.96 / EER 25.8% on our corpus (bar is FAR≤5%); duplicate gate already beats BLPOC (0.1% false-dup). Numbers in [training/STATUS.md](training/STATUS.md) |
 
 **TL;DR:** capture is production-quality, the baseline matcher is an honest
 research baseline. Until a security-grade open matcher lands, use
@@ -42,7 +44,14 @@ for daily auth and treat this repo as the open path forward.
 ./build-open.sh          # clones pinned libfprint, grafts driver, builds
 bash tests/run.sh        # device-free matcher unit tests
 LIBFPRINT_REF=master ./build-open.sh   # forward-compat check
+EH577_BACKEND=embed ./build-open.sh    # deep-descriptor matcher instead
 ```
+
+The `embed` backend needs weights at runtime (they are training output, not
+in this repo): point `EH577_OPEN_MODEL` at `training/runs/embed.f32.bin`
+from `python3 training/export.py`, or install it to
+`/usr/local/share/eh577/embed.f32.bin`. Without weights the matcher fails
+closed — it never quietly falls back to the BLPOC path.
 
 Result: `libfprint/build/libfprint/libfprint-2.so.2.0.0` — a side-by-side
 libfprint you can point `fprintd` at (systemd drop-in with

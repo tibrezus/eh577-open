@@ -349,6 +349,17 @@ scan_ssm_complete (FpiSsm *ssm, FpDevice *dev, GError *error)
     {
       int match = eh577_matcher_verify (self->tmpl_blob, self->tmpl_len,
                                         self->image_buf);
+      if (match < 0)
+        {
+          /* matcher backend error (e.g. model weights missing) -- NOT a
+           * "wrong finger": report it as such so the user does not re-press
+           * forever against a broken backend. */
+          fp_warn ("eh577: open-matcher verify failed (backend error)");
+          fpi_device_verify_complete (dev,
+            fpi_device_error_new_msg (FP_DEVICE_ERROR_GENERAL,
+              "eh577: matcher backend unavailable"));
+          return;
+        }
       fp_info ("eh577: open-matcher verify -> %s", match ? "MATCH" : "no match");
       fpi_device_verify_report (dev,
                                 match == 1 ? FPI_MATCH_SUCCESS : FPI_MATCH_FAIL,

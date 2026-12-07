@@ -125,6 +125,19 @@ def load_corpus(corpus_dir):
 
 # ---------------------------------------------------------------- metrics
 
+GALLERY_FRAMES = 8   # EH577_OPEN_ENROLL_FRAMES -- what the driver stores
+
+
+def capped(frames, n=GALLERY_FRAMES):
+    """Deterministic stride sample to n frames. Best-of-gallery is a MAX
+    statistic whose value grows with gallery size, so genuine and impostor
+    galleries must be the same size, and the deployment size is 8."""
+    if len(frames) <= n:
+        return frames
+    idx = np.linspace(0, len(frames) - 1, n).astype(int)
+    return frames[idx]
+
+
 def eer(genuine, impostor):
     cands = sorted(set(genuine) | set(impostor))
     best = min(cands, key=lambda t: abs(
@@ -188,23 +201,31 @@ def main():
     print(f"  impostor mean {i.mean():.4f} std {i.std():.4f}")
     print(f"  d' = {dprime(g, i):.3f}   EER = {eer(g, i)[0]:.4f}")
 
-    # gallery-best: probe (session S) vs all OTHER sessions of a finger
+    # gallery-best: probe (session S) vs that finger's OTHER sessions, capped
+    # at the 8 frames the driver actually stores
     genuing_g, impostor_g = [], []
     fingers = sorted(corpus)
     for f in fingers:
         sessions = sorted(corpus[f])
         for s_probe in sessions:
-            others = [s for s in sessions if s != s_probe]
-            gal = np.concatenate([embeds[(f, s)] for s in others])
+            gal = np.concatenate([embeds[(f, s)] for s in sessions
+                                  if s != s_probe])
+            gal = capped(gal)
             for k in range(len(embeds[(f, s_probe)])):
                 genuing_g.append(float(
                     (embeds[(f, s_probe)][k] @ gal.T).max()))
     for a in range(len(fingers)):
         for b in range(a + 1, len(fingers)):
-            for sa in corpus[fingers[a]]:
-                for sb in corpus[fingers[b]]:
-                    s = embeds[(fingers[a], sa)] @ embeds[(fingers[b], sb)].T
-                    impostor_g.extend(s.max(axis=1).tolist())
+            ga = capped(np.concatenate(
+                [embeds[(fingers[a], s)] for s in corpus[fingers[a]]]))
+            gb = capped(np.concatenate(
+                [embeds[(fingers[b], s)] for s in corpus[fingers[b]]]))
+            for s in corpus[fingers[b]]:
+                s_mat = embeds[(fingers[b], s)] @ ga.T
+                impostor_g.extend(s_mat.max(axis=1).tolist())
+            for s in corpus[fingers[a]]:
+                s_mat = embeds[(fingers[a], s)] @ gb.T
+                impostor_g.extend(s_mat.max(axis=1).tolist())
     gg, ig = np.array(genuing_g), np.array(impostor_g)
     if len(ig) > len(gg) * 2:
         sel = rng.choice(len(ig), len(gg) * 2, replace=False)
