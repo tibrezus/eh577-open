@@ -17,3 +17,6 @@ build/
 captures/
 capture_frames
 score_poc
+training/datasets/
+training/runs/
+training/__pycache__/

@@ -102,6 +102,9 @@ GitHub Actions on **self-hosted runners** (`.github/workflows/ci.yml`):
 
 - `build (libfprint v1.94.10 | master)` — unit tests + scorer smoke + eval
   selftest + graft-build matrix
+- `runtime-bench` — compiles the C embedding runtime (`runtime/`), loads a
+  synthetic weight blob (header validation must reject a wrong one), checks
+  embedding self-consistency + per-frame timing
 - `device-smoke` — on runners **with the sensor attached**: real USB claim,
   full 99-command init, frame drains; no finger press required
 
