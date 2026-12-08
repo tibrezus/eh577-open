@@ -154,8 +154,8 @@ before the second method corrected it.
 
 ### What would make a public corpus help (next attempt)
 1. Align same-finger pairs by ridge-flow/orientation field (not ink centroid)
-   and re-measure matchability before retraining. This is now the ONLY route
-   for SD 302: its positives are unavoidably cross-sensor.
+   and re-measure matchability before retraining. **TESTED and rejected** —
+   see `## Orientation alignment: tested and rejected` below.
 2. ~~Prefer sources whose same-finger repeats come from ONE device~~ — **measured
    false**: 302b's same-device "pairs" are dpi re-renders of one scan (corr
    0.978), and no part of SD 302 has a genuine intra-device repeat press.
@@ -167,6 +167,41 @@ before the second method corrected it.
    is the closest knob but as implemented it is degenerate: those classes are
    singletons, and build_batch (after fix #2) gives them 1 crop each, so they
    act as variety + negatives only. Worth one run if scale is pursued again.
+
+## Orientation alignment: tested and rejected
+
+`training/measure_align.py` searches a rotation x translation grid on SD 302
+positives vs the negative control, with the SAME grid on both classes (a
+search is a MAX statistic; unequal budgets inflate whichever side searches
+more — the discipline that fixed the gallery-size error earlier).
+
+| arm | separation (same − diff) |
+|---|---|
+| raw | +0.019 |
+| translation ±8 px | +0.101 |
+| searched rotation ±60° + translation | +0.157 |
+| estimated ridge flow, no search | +0.020 |
+| estimated flow + translation | +0.073 |
+
+Reading it correctly: the searched-rotation arm looks like a rescue (+0.157),
+but it is a PER-PAIR max over 9 angles x the translation grid, which raises
+BOTH classes (negatives go 0.102 -> 0.161) and costs gallery_size x grid per
+match — not affordable in enroll/verify. The arms that decide what the
+PIPELINE can do rotate each frame ONCE from a deterministic estimate, and
+those are WORSE than plain translation (+0.073 < +0.101).
+
+Why the estimator fails, measured rather than assumed: `dominant_flow` recovers
+a synthetic ridge angle to within 4.5°, so the code is fine — but on REAL EH577
+frames of ONE finger in ONE session the estimate scatters p50 23° / p90 52°,
+across sessions 62-100°. A 57x70 frame at ~7 px ridge period holds only 3-4
+ridges, too few gradient samples for a structure-tensor histogram. Canonical
+rotation by that estimate therefore misrotates most frames and destroys the
+correlation it was meant to repair.
+
+Consequence: orientation canonicalisation is not available at this frame size
+in EITHER direction — it does not rescue SD 302 positives, and it would also
+have broken real same-finger EH577 comparisons. Any future orientation work
+needs a larger/higher-resolution frame (more ridges), not a better estimator.
 
 ## Measured negative result: fine-tuning on this corpus HURTS
 `finetune.py --hold index` (2 fingers trained, 1 never seen): loss
