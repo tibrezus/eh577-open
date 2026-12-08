@@ -31,23 +31,45 @@ contain several sessions per finger.
 |---|---|
 | fingers | ≥ 3 (e.g. index, middle, ring of one hand + a thumb) |
 | sessions per finger | ≥ 4 (each = a separate lift-and-return visit) |
-| gated frames per session | ≥ 30 (`--count 40` gives headroom) |
-| placement | vary: center, edges, slight tilts, different pressure |
+| gated + **novel** frames per session | ≥ 30 (`--count 40` gives headroom) |
+| placement | vary: center, edges, slight tilts, different pressure — and the gate below turns this from advice into a requirement |
 | timing | take sessions hours apart or on different days when possible |
 
 Per session:
 
 ```sh
-cc -O2 -Wall -o capture_frames tools/capture_frames.c -lusb-1.0   # once
+cc -O2 -Wall -o capture_frames tools/capture_frames.c -lusb-1.0 -lm   # once
 ./capture_frames index-s1 --count 40        # press & hold, reposition slowly
 ./capture_frames index-s2 --count 40        # lift fully, then start s2
 ```
 
 The tool polls gently (~700 ms cadence — the analog capture-arm degrades
 under rapid cycling) and **quality-gates every frame**: mean level in
-[100, 250], stddev ≥ 12 (ridge texture present), saturation < 30%. Rejected
+[15, 250], stddev ≥ 12 (ridge texture present), saturation < 30%. Rejected
 frames are counted and reported, never saved. A session ends with a
 `manifest.json` (counts, gate stats, date — no biometric content).
+
+## Novelty gate — frames must be distinct placements
+
+**Measured on our own corpus** (`tools/measure_press_independence.py`): at the
+gentle cadence a *held* finger yields frames at **p50 +0.987** raw cosine,
+while cross-session same-finger pairs sit at p90 **+0.124**. So one session of
+30 gated frames is **~1 continuous press**: the 360-frame corpus is **~54
+distinct placements** (48 at threshold 0.75, 82 at 0.98 — the count is
+insensitive to the threshold, the redundancy is not).
+
+Consequence for reading any eval number: frame count is not evidence count.
+`eval_real.py` already scores cross-session pairs only, so its d′/EER are
+not inflated by this — but corpus *growth* only helps if it adds sessions
+and placements.
+
+`capture_frames` enforces it: a frame is kept only when its cosine against
+**every** frame already kept in the session is below `--novelty` (default
+**0.90**; `--novelty 0` restores the old keep-everything behaviour). 0.90 sits
+in the middle of a very wide gap (0.987 within-press vs 0.124 cross-session),
+so it cannot suppress a genuinely new placement. Expect fewer, slower keeps:
+a steady held finger earns ~1 novel frame, and running out of polls means
+*reposition or lift*, not *poll faster*.
 
 ## Privacy rules
 
