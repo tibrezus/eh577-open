@@ -18,17 +18,25 @@
  *   capture_frames smoke [--frames N]
  *       CI device probe: init + N grabs, no finger needed; reports drains.
  *
- *   capture_frames <finger>-s<session> [--count N] [--out DIR]
+ *   capture_frames <finger>-s<session> [--count N] [--out DIR] [--novelty TH]
  *       Corpus capture: saves quality-gated finger frames as PGM into
  *       <out>/<label>/ plus a manifest.json. Label must be
  *       <finger>-s<session> (finger: [a-z0-9]+, session: [0-9]+), e.g.
  *       `index-s1`. Frames that fail the gate are counted, not saved.
+ *       --novelty TH is the duplicate-suppression cosine described below
+ *       (default 0.90; 0 keeps every quality-gated frame, as tool 0.2 did).
  *
  * Quality gate (corpus mode): a frame is kept when
  *   - it is a full 3990-byte grab (short reads = idle/no integration),
  *   - mean level in [15, 250] (dark-mode frames ok — std gate carries presence)  (finger on pad, not blown out),
  *   - stddev >= 12              (ridge texture present, not flat),
  *   - saturated pixels (< 250)  below 30% (no overexposure patches).
+ *
+ * Novelty gate (corpus mode, applied after the quality gate): keep the frame
+ * only when cosine(frame, k) < --novelty for EVERY frame k already kept in
+ * this session. A frame rejected by this gate alone is a near-copy of a
+ * placement already recorded - reposition the press (or lift the finger) to
+ * earn another corpus entry.
  *
  * Build:  cc -O2 -Wall -o capture_frames capture_frames.c -lusb-1.0
  * Access: needs the udev uaccess tag on 1c7a:0577 (seat user) or root.
@@ -47,13 +55,27 @@
 
 #include "../driver/eh577_init.h"
 
-#define TOOL_VERSION      "0.2"
+#define TOOL_VERSION      "0.3"
 #define BULK_TIMEOUT      5000
 #define DRAIN_LEN         4096   /* >= max response (3990) so any IN drains fully */
 #define GATE_MEAN_MIN     15
 #define GATE_MEAN_MAX     250
 #define GATE_STD_MIN      12.0
 #define GATE_SAT_MAX_PCT  30.0
+/* Corpus NOVELTY gate (new in 0.3): a frame is kept only when it differs from
+ * EVERY frame already kept in this session by MORE than this cosine.
+ * MEASURED on our own 360-frame corpus (tools/measure_press_independence.py):
+ * at the gentle ~700 ms cadence a HELD finger yields frames at p50 +0.987
+ * raw cosine, so 360 frames are only ~54 DISTINCT placements -- 54 kept at
+ * 0.90, 48 at 0.75, 82 at 0.98 (the value is insensitive, the redundancy is
+ * not). Frames inside one continuous press are near-duplicates of one
+ * another, so "more frames" does NOT buy evidence for a matcher eval; this
+ * gate makes the capture budget spend itself on DISTINCT presses instead of
+ * silently storing 30 copies of one placement. 0 disables it (0.2 behaviour).
+ * Cosine is on mean-subtracted raw pixels -- the space swept by
+ * tools/measure_press_independence.py. */
+#define NOVELTY_DEFAULT   0.90
+#define MAX_NOVEL         512    /* kept frames compared against per session */
 
 static libusb_device_handle *h = NULL;
 
@@ -107,6 +129,30 @@ frame_stats (const uint8_t *f, double *mean, double *std, double *sat_pct)
     }
   *std = sqrt (var / EH577_FRAME_LEN);
   *sat_pct = 100.0 * sat / EH577_FRAME_LEN;
+}
+
+static int
+unit_frame (const uint8_t *f, float *out)
+{
+  /* mean-subtract, then L2-normalise: dot() of two of these IS the cosine used
+   * by the novelty gate and swept by tools/measure_press_independence.py. */
+  long sum = 0;
+  for (int i = 0; i < EH577_FRAME_LEN; i++)
+    sum += f[i];
+  double mean = sum / (double) EH577_FRAME_LEN;
+  double norm = 0;
+  for (int i = 0; i < EH577_FRAME_LEN; i++)
+    {
+      double d = f[i] - mean;
+      out[i] = (float) d;
+      norm += d * d;
+    }
+  if (norm < 1e-9)
+    return -1;                         /* flat frame: no direction to compare */
+  float inv = (float) (1.0 / sqrt (norm));
+  for (int i = 0; i < EH577_FRAME_LEN; i++)
+    out[i] *= inv;
+  return 0;
 }
 
 static int
@@ -249,7 +295,7 @@ run_smoke (int want)
 
 static int
 run_corpus (const char *label, const char *outdir, int want,
-            const char *finger, int session)
+            double novelty, const char *finger, int session)
 {
   char dir[512];
   snprintf (dir, sizeof dir, "%s/%s", outdir, label);
@@ -260,11 +306,20 @@ run_corpus (const char *label, const char *outdir, int want,
     }
 
   uint8_t frame[EH577_FRAME_LEN];
-  int saved = 0, rejected = 0, idle = 0, full;
+  /* kept frames, L2-normalised, for the novelty gate. 512 x 3990 floats = 8
+   * MB: the tool runs once per session, so it is a per-process cost, not a
+   * daemon one. */
+  static float kept[MAX_NOVEL][EH577_FRAME_LEN];
+  static float cand[EH577_FRAME_LEN];
+  int saved = 0, rejected = 0, dup = 0, idle = 0, full;
   double mean_min = 1e9, mean_max = -1e9;
 
-  printf ("==> corpus '%s' -> %s (want %d gated frames)\n", label, dir, want);
-  for (int i = 0; i < want * 20 && saved < want; i++)
+  printf ("==> corpus '%s' -> %s (want %d gated frames, novelty %.2f)\n",
+          label, dir, want, novelty);
+  /* polls: a novel frame needs a DIFFERENT press, so the budget is larger
+   * than pre-0.3 (want*20): a steady held finger earns only ~1 novel frame,
+   * and exhausting polls means "reposition more", not "poll faster". */
+  for (int i = 0; i < want * 60 && saved < want; i++)
     {
       if (grab_frame (frame, &full) != 0)
         return 4;
@@ -284,6 +339,33 @@ run_corpus (const char *label, const char *outdir, int want,
           usleep (700 * 1000);
           continue;
         }
+      if (novelty > 0.0 && unit_frame (frame, cand) == 0)
+        {
+          double best = -1.0;
+          int best_k = -1;
+          for (int k = 0; k < saved && k < MAX_NOVEL; k++)
+            {
+              double d = 0;
+              for (int p = 0; p < EH577_FRAME_LEN; p++)
+                d += (double) cand[p] * kept[k][p];
+              if (d > best)
+                {
+                  best = d;
+                  best_k = k;
+                }
+            }
+          if (best >= novelty)
+            {
+              dup++;
+              printf ("    dup: cos %.3f >= %.2f vs kept #%d — reposition or "
+                      "lift the finger\n",
+                      best, novelty, best_k);
+              usleep (700 * 1000);
+              continue;
+            }
+        }
+      if (saved < MAX_NOVEL)
+        memcpy (kept[saved], cand, EH577_FRAME_LEN * sizeof (float));
       if (mean < mean_min) mean_min = mean;
       if (mean > mean_max) mean_max = mean;
       if (save_pgm (dir, label, saved, frame) != 0)
@@ -312,26 +394,30 @@ run_corpus (const char *label, const char *outdir, int want,
                "  \"session\": %d,\n"
                "  \"frames\": %d,\n"
                "  \"rejected\": %d,\n"
+               "  \"novelty_rejected\": %d,\n"
                "  \"idle_polls\": %d,\n"
                "  \"mean_range\": [%.0f, %.0f],\n"
-               "  \"gate\": {\"mean\": [%d, %d], \"std_min\": %.0f, \"sat_max_pct\": %.0f},\n"
+               "  \"gate\": {\"mean\": [%d, %d], \"std_min\": %.0f, \"sat_max_pct\": %.0f, \"novelty\": %.2f},\n"
                "  \"created\": \"%s\"\n"
                "}\n",
-               TOOL_VERSION, finger, session, saved, rejected, idle,
+               TOOL_VERSION, finger, session, saved, rejected, dup, idle,
                mean_min, mean_max,
                GATE_MEAN_MIN, GATE_MEAN_MAX, GATE_STD_MIN, GATE_SAT_MAX_PCT,
-               now);
+               novelty, now);
       fclose (mf);
     }
   else
     perror (mpath);
 
-  printf ("==> done: %d saved, %d rejected, %d idle polls -> %s%s\n",
-          saved, rejected, idle, dir, mf ? " (+manifest.json)" : "");
+  printf ("==> done: %d saved, %d quality-rejected, %d novelty-rejected, "
+          "%d idle polls -> %s%s\n",
+          saved, rejected, dup, idle, dir, mf ? " (+manifest.json)" : "");
   if (saved < want)
     {
-      fprintf (stderr, "only %d/%d gated frames captured — "
-               "press steadily, reposition between stages\n", saved, want);
+      fprintf (stderr, "only %d/%d gated+novel frames captured — hold steady, "
+               "then reposition or lift the finger between keeps (novelty %.2f "
+               "suppresses near-copies of one press; --novelty 0 restores 0.2 "
+               "behaviour)\n", saved, want, novelty);
       return 7;
     }
   return 0;
@@ -343,13 +429,15 @@ main (int argc, char **argv)
   const char *mode = argc > 1 ? argv[1] : NULL;
   int want = 40;
   const char *outdir = "captures";
+  double novelty = NOVELTY_DEFAULT;
 
   if (!mode || strcmp (mode, "-h") == 0 || strcmp (mode, "--help") == 0)
     {
       fprintf (stderr,
                "usage:\n"
                "  capture_frames smoke [--frames N]\n"
-               "  capture_frames <finger>-s<session> [--count N] [--out DIR]\n");
+               "  capture_frames <finger>-s<session> [--count N] [--out DIR] "
+               "[--novelty TH]\n");
       return 1;
     }
 
@@ -359,9 +447,13 @@ main (int argc, char **argv)
         want = atoi (argv[i + 1]);
       else if (strcmp (argv[i], "--out") == 0)
         outdir = argv[i + 1];
+      else if (strcmp (argv[i], "--novelty") == 0)
+        novelty = atof (argv[i + 1]);
     }
   if (want < 1) want = 1;
   if (want > 500) want = 500;
+  if (novelty < 0.0) novelty = 0.0;
+  if (novelty > 1.0) novelty = 1.0;
 
   char finger[64];
   int session = 0;
@@ -383,7 +475,7 @@ main (int argc, char **argv)
 
   int rc = strcmp (mode, "smoke") == 0
            ? run_smoke (want)
-           : run_corpus (mode, outdir, want, finger, session);
+           : run_corpus (mode, outdir, want, novelty, finger, session);
 
   libusb_release_interface (h, 0);
   libusb_close (h);
