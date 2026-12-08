@@ -1,6 +1,8 @@
 # Matcher roadmap: from BLPOC baseline to a security-grade open matcher
 
-The EH577's 70×57 px frame (~6–8 ridges, 1–3 minutiae) is below the usable
+The EH577's 70×57 px frame (**~3–4 ridges** — measured by
+`training/measure_scale.py`; an earlier draft of this file guessed 6–8 and
+was wrong, see the domain-gap note below) is below the usable
 range of every generic open matcher tested against it. Numbers marked
 **[measured]** come from our own 360-frame corpus (3 fingers × 4 sessions,
 2026-12-06) via `eval/corpus_eval.py` — see `eval/report.md`. Other numbers
@@ -30,10 +32,17 @@ documented as a within-press gate, not an authentication threshold.
 1. **Corpus first.** `tools/capture_frames` + multiple fingers × multiple
    sessions (separate presses). Cross-session splits are mandatory in every
    eval from here on. Frames are biometric data: local only.
-2. **Fix the capture-side variance.** Normalize per-frame (CLAHE/contrast),
-   align by ridge-flow orientation field before matching; add the POC
-   rotation search to the *enroll* dedup path (currently dup-only). Cheap,
-   incremental, measurable against the corpus.
+2. **Fix the capture-side variance.** Normalize per-frame (CLAHE/contrast);
+   add the POC rotation search to the *enroll* dedup path (currently dup-only).
+   - ~~align by ridge-flow orientation field before matching~~ — **tested and
+     rejected**: see below. `training/measure_align.py` searched rotation ×
+     translation on cross-sensor positives and the per-frame-estimated variant
+     came out WORSE than plain translation; on real EH577 frames of one finger
+     the flow estimate scatters p50 23° / p90 52° because a 70 px frame holds
+     3–4 ridges — too few gradient samples. The frame size is the sensor's own
+     output, so this is a physical ceiling at this resolution, not a pipeline
+     choice. Orientation work needs a larger/higher-resolution frame.
+     Recorded in `training/STATUS.md`.
 3. **Deep-descriptor backend** (`eh577_matcher.h` API, new backend):
    - Model class: fixed-length embedding (DeepPrint / FDD [arXiv:2311.18576]
      / IFViT [arXiv:2404.08237] family), cosine score on-device.
@@ -51,6 +60,18 @@ documented as a within-press gate, not an authentication threshold.
    - Acceptance bar: cross-session EER ≤ 5% on a ≥3-finger, ≥4-session
      corpus before it replaces the vendor matcher in daily use; report FAR
      at fixed FRR, never a single threshold.
+   - **Acceptance NOT met (issue #4 stays open).** Best measured so far,
+     equal-size galleries (8 stored frames both sides — a best-of-gallery
+     statistic, so unequal galleries had inflated an earlier number):
+     deep descriptor d′ 0.96, EER 25.8% (equal-error threshold 0.646; at
+     threshold 0.75 FAR 12.4% / FRR 38.3%). BLPOC cross-press d′ 0.40.
+     Both attempts to add public pretraining scale measured negative
+     (`training/STATUS.md`): SD 302 with 302d, and again with 302b — no
+     part of SD 302 provides a genuine same-device repeat press, so its
+     same-class pairs are all cross-sensor and score below the negative
+     control. The lever that remains is a larger EH577 corpus (more fingers
+     and sessions, which is the only data in hand with true intra-device
+     repeats) plus the architecture items in plan step 3.
 4. **Upstream path.** Once a backend clears the bar, propose `eh577` to
    upstream libfprint (capture code is already in the shape upstream expects;
    matcher choice is the discussion point).
