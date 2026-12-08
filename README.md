@@ -80,7 +80,7 @@ The deep-descriptor matcher needs real EH577 frames — collected under the
 protocol in [docs/corpus.md](docs/corpus.md). Quickstart:
 
 ```sh
-cc -O2 -Wall -o capture_frames tools/capture_frames.c -lusb-1.0
+cc -O2 -Wall -o capture_frames tools/capture_frames.c -lusb-1.0 -lm
 ./capture_frames index-s1 --count 40   # finger-s1, press & hold, reposition slowly
 ```
 
