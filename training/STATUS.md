@@ -220,7 +220,19 @@ fine-tune until pretraining scale arrives, then use leave-one-finger-out.
 1. **Grow the EH577 corpus itself.** It is the only data in hand with true
    intra-device repeat presses (a platen sensor, many presses of one finger),
    which is exactly what SD 302 structurally lacks and what the two negative
-   results above pin the failure on. 3 fingers / 360 frames is ~100x below
+   results above pin the failure on. **Prerequisite measured** (`tools/measure_press_independence.py`):
+   our 360-frame corpus is NOT 360 presses. Within one session, frame pairs sit
+   at p50 **+0.987** raw cosine (a held finger at the gentle ~700 ms cadence
+   re-photographs one placement), while cross-session same-finger pairs sit at
+   p90 **+0.124**. Greedy first-fit at a 0.90 novelty gate keeps **54 of 360**
+   frames (48 at 0.75, 82 at 0.98 — the count is insensitive to the threshold,
+   the redundancy is not). So growth must add **sessions and distinct
+   placements**, not frames; `capture_frames --novelty` (default 0.90) now
+   enforces that at capture time. Note `eval_real.py` was already scoring
+   cross-session pairs only, so the d'/EER numbers above are NOT inflated by
+   this — but a frame count read as an evidence count is, and 3 fingers x
+   ~18 effective placements is the real denominator behind the lever's
+   "100x below FDD-class" gap. 3 fingers / 360 frames is ~100x below
    FDD-class pretraining; more FINGERS matter more than more FRAMES because
    episodic CE separates classes, and leave-one-finger-out is mandatory
    discipline (the fine-tune result below).
