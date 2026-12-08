@@ -26,7 +26,7 @@ from collections import Counter
 import numpy as np
 
 sys.path.insert(0, os.path.dirname(__file__))
-from simulate_crops import (load_fvc_pool, load_pool, finger_anchors,
+from simulate_crops import (load_fvc_pool, finger_anchors,
                             simulate_crop, FRAME_H, FRAME_W)
 
 
