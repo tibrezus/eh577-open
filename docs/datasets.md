@@ -26,8 +26,8 @@ We keep `sd302a` (challenger rolls), `sd302d` (auxiliary-device plain prints),
 assisted baseline — had NO link in NIST's reply (11 items listed, 10 links) and
 needs a fresh request before we can use it.
 
-**Full archive off-machine.** All nine delivered parts (≈137 GB) are mirrored
-byte-for-byte (133.1 GB total) to the NAS share `Research/NIST/Special_Database_302`, each
+**Full archive off-machine.** All nine delivered parts — 133.1 GB decimal (124 GB binary, same bytes) —
+are mirrored byte-for-byte to the NAS share `Research/NIST/Special_Database_302`, each
 SHA-256 re-verified after transfer:
 
 | part | size | role for us |
