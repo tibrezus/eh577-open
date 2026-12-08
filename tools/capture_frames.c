@@ -38,7 +38,7 @@
  * placement already recorded - reposition the press (or lift the finger) to
  * earn another corpus entry.
  *
- * Build:  cc -O2 -Wall -o capture_frames capture_frames.c -lusb-1.0
+ * Build:  cc -O2 -Wall -o capture_frames capture_frames.c -lusb-1.0 -lm
  * Access: needs the udev uaccess tag on 1c7a:0577 (seat user) or root.
  */
 #include <libusb-1.0/libusb.h>

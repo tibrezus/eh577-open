@@ -38,7 +38,7 @@ contain several sessions per finger.
 Per session:
 
 ```sh
-cc -O2 -Wall -o capture_frames tools/capture_frames.c -lusb-1.0   # once
+cc -O2 -Wall -o capture_frames tools/capture_frames.c -lusb-1.0 -lm   # once
 ./capture_frames index-s1 --count 40        # press & hold, reposition slowly
 ./capture_frames index-s2 --count 40        # lift fully, then start s2
 ```

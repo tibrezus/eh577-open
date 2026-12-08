@@ -88,7 +88,7 @@ jobs:
         if: steps.detect.outputs.present == 'true'
         run: |
           mkdir -p tools/bin
-          cc -O2 -Wall -Wextra -o tools/bin/capture_frames tools/capture_frames.c -lusb-1.0
+          cc -O2 -Wall -Wextra -o tools/bin/capture_frames tools/capture_frames.c -lusb-1.0 -lm
       - name: USB / protocol smoke (no finger required)
         if: steps.detect.outputs.present == 'true'
         run: tools/bin/capture_frames smoke --frames 3
