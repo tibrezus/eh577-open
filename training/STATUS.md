@@ -73,12 +73,71 @@ v0 exactly", which overstated it.
 Validation d′ on the source itself *rose* while the real corpus *fell* — the model
 learned something SD 302-shaped that does not transfer to EH577 presses.
 
-Mechanism (hypothesis, not proven): 302d's only same-finger pairs are
-**cross-device** (1978/2000 labels span ≥2 of K/L/M/P; putting the device in
-the class id would leave every class a singleton), and the current centroid
-anchoring cannot align impressions captured by different sensors. Unmatchable
-same-class pairs push the model toward per-image prototypes — the same
-collapse signature seen earlier (val `same` cosine fell to ~0.06).
+Mechanism, now MEASURED (was a hypothesis): SD 302 contains **no same-device
+repeat press of a finger anywhere in the corpus**. `training/measure_labels.py`
+partitions the pair population of each part exactly (combinatorics, not sampling
+— against ~10^4 classes a random informative pair occurs 1 in 10^4 draws):
+
+* 302d: every image is unique per (device, subject, slot) → 4 821 singleton
+  classes; the only same-class pairs come from merging devices (2–3 per class).
+* 302b (arrived later, see below): one finger appears once per device U/V/R/S;
+  the two images that DO share a device are U@500ppi and U@1000ppi — the SAME
+  physical scan re-rendered, measured Pearson correlation **0.978** after
+  downsampling (and a raw slap plate vs its segmented crop is likewise one scan).
+* 302e: 39 960 files are exactly 4 render variants (original/enhanced ×
+  masked/unmasked) of 9 990 latent scans.
+
+So the positive class for a same-finger pair is ALWAYS cross-sensor, and it is
+HARDER than the negative control: measured alignment-searched correlation
+0.227 same-finger/different-sensor vs 0.319 different-finger/same-sensor.
+
+Contrast with the source that does train: FVC set-B gives **8 impressions per
+finger class, all from ONE scanner database** — every pair intra-device. That is
+what a platen authentication task needs, and it is what SD 302 structurally lacks.
+
+## SD 302b arrived — retrain still negative (issue #10, second attempt)
+
+The missing 302b part landed on the NAS archive and was copied locally
+(4.79 GB) with SHA-256 matching `manifest-full.tsv` (= NIST's declared digest).
+An older local `sd302b.sha256` held a pre-download probe digest — superseded.
+All 11 796 extracted files verified against NIST's per-file checksum manifests
+(0 mismatches; note one manifest header says `checksum,filename`, the rest
+`sha256,filename`).
+
+| arm (equal 24-epoch budget, `--device cuda`) | real-corpus gallery-best (8 frames) |
+|---|---|
+| FVC set-B only (control) | d′ **0.894**, EER 26.7% |
+| FVC + SD 302b, `--sd302-label part` | d′ **0.465**, EER 40.3% |
+
+(The 1:1 cross-press columns: 0.816/37.1% vs 0.525/43.4%.) The control
+reproduces the earlier FVC-only ablation (d′ 1.20, EER 0.2675 vs 0.2661 in
+val-split terms), so the gap is the SD 302b data, not the instrument.
+
+Two harness bugs found while ingesting, both of which had inflated results:
+1. **Raw slap plates double-counted.** A segmented crop is named
+   `00002372_R_1000_slap_10.png` — the FILENAME does not say "segmented", only
+   the DIRECTORY does; filtering on the name silently drops every segmented
+   slap, while keeping both plate and crop makes a scan and its own child a
+   same-class pair. Guard added: one impression per (part, device, subject, slot),
+   keeping the LOWEST-resolution copy (matches the ~7 px EH577 ridge scale; the
+   1000-ppi copy is the same scan and only leaks). Without it, 302b's same-label
+   pair count is 23 200 instead of 5 640.
+2. **`build_batch` padded classes by re-sampling one impression**, so a class
+   with < K scans produced K crops of the SAME photograph — free positives and
+   a scan-instance task, not finger identity. This bit every source with 2–3
+   impressions per class at K = 4, i.e. all of SD 302. Classes now contribute
+   at most as many crops as they have scans (batch height ≤ p·k), and train.py
+   prints the singleton-class share so a big class count is not misread as
+   training data.
+
+Screening caveat unchanged: `measure_matchability.py` scores SD 302 at −0.02
+vs FVC +0.11 but cannot decide alone (raw correlation is ~0 even for FVC same-
+label pairs, which train fine). The trained-model ablation above is the verdict.
+
+Also inventoried, so the "just get more parts" idea closes: 302c is **palms**
+(devices J/N/Q, upper-palm segments) — wrong anatomy; 302f is finger
+**photographs** (.jpg); 302g/h/i are NIST EBTS transaction formats (.irr/.lffs
+/.comp), not images. Every part of SD 302 is now measured.
 
 Screening tool added: `training/measure_matchability.py` (alignment-searched
 correlation, same-label vs different-label, reported RELATIVE to FVC). It
@@ -95,13 +154,19 @@ before the second method corrected it.
 
 ### What would make a public corpus help (next attempt)
 1. Align same-finger pairs by ridge-flow/orientation field (not ink centroid)
-   and re-measure matchability before retraining.
-2. Prefer sources whose same-finger repeats come from ONE device (302b's
-   operator-assisted rolls — **its download link is missing from NIST's
-   reply**, 11 items but 10 links; needs a re-request), or 302a challenger
-   rolls if per-device repeats exist.
+   and re-measure matchability before retraining. This is now the ONLY route
+   for SD 302: its positives are unavoidably cross-sensor.
+2. ~~Prefer sources whose same-finger repeats come from ONE device~~ — **measured
+   false**: 302b's same-device "pairs" are dpi re-renders of one scan (corr
+   0.978), and no part of SD 302 has a genuine intra-device repeat press.
+   302a rolls are also one impression per device. Nothing in SD 302 provides
+   intra-device repeats; that data has to come from the EH577 corpus itself or
+   from a different dataset.
 3. Treat cross-device pairs as *augmentation* (label-free domain randomisation)
-   rather than as contrastive classes.
+   rather than as contrastive classes. Not yet tried; `--sd302-label device`
+   is the closest knob but as implemented it is degenerate: those classes are
+   singletons, and build_batch (after fix #2) gives them 1 crop each, so they
+   act as variety + negatives only. Worth one run if scale is pursued again.
 
 ## Measured negative result: fine-tuning on this corpus HURTS
 `finetune.py --hold index` (2 fingers trained, 1 never seen): loss
@@ -110,15 +175,23 @@ converges to 0 and held-out gallery d' goes 0.229 (pretrained baseline) ->
 Conclusion: 3 fingers / 360 frames is NOT a fine-tuning corpus — do not
 fine-tune until pretraining scale arrives, then use leave-one-finger-out.
 
-## Next levers (ranked)
-1. **Pretraining scale** — 104 training fingers is ~100x below FDD-class
-   pretraining. NIST SD 302 request FILED by the user (302b rolled/slap +
-   302d auxiliary-sensor plain prints wanted; 302e/302f latents excluded for
-   pretraining — different degradation model). Waiting on NIST's mailed link.
-   Until then: fine-tune stays OFF and v0 stays experimental.
-2. **Roll segmentation** — SD 302 images are nail-to-nail rolled at high dpi;
-   single-finger-region segmentation must precede centroid-anchored crops
-   (small extension of `simulate_crops.finger_anchors`).
+## Next levers (ranked, after both SD 302 attempts)
+1. **Grow the EH577 corpus itself.** It is the only data in hand with true
+   intra-device repeat presses (a platen sensor, many presses of one finger),
+   which is exactly what SD 302 structurally lacks and what the two negative
+   results above pin the failure on. 3 fingers / 360 frames is ~100x below
+   FDD-class pretraining; more FINGERS matter more than more FRAMES because
+   episodic CE separates classes, and leave-one-finger-out is mandatory
+   discipline (the fine-tune result below).
+2. **Cross-sensor alignment** — if a public corpus is used at all, its
+   same-finger pairs are unavoidably cross-sensor, so align by ridge-flow/
+   orientation field instead of ink centroid and re-measure with
+   `measure_matchability.py` before retraining.
 3. Architecture — dilated/receptive-field stack, 2-stage pooling; second-order
    until data scale is exhausted (data >> architecture at 104 fingers).
 4. Fine-tune tail only AFTER 1-2, with leave-one-finger-out discipline.
+
+Public-corpus scale is no longer a lever on current evidence: every part of
+NIST SD 302 is inventoried and measured (see above), and both retrains it enables
+came out negative. NIST SD 302 request stays FILED (issue #10) and its parts are
+archived, but nothing in it fixes the cross-sensor-positive problem.
