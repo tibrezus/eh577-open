@@ -31,8 +31,11 @@ contain several sessions per finger.
 |---|---|
 | fingers | ≥ 3 (e.g. index, middle, ring of one hand + a thumb) |
 | sessions per finger | ≥ 4 (each = a separate lift-and-return visit) |
-| gated + **novel** frames per session | ≥ 30 (`--count 40` gives headroom) |
-| placement | vary: center, edges, slight tilts, different pressure — and the gate below turns this from advice into a requirement |
+| novel frames per session | **≥ 10** — measured: a held finger yields only
+  1–12 novel frames from 30 polls (median 3, best 12), so this target
+  needs deliberate repositioning between keeps. Prefer MORE SESSIONS over more
+  frames per session (a session is ~1 press) |
+| placement | vary: center, edges, slight tilts, different pressure — the novelty gate below turns this from advice into a requirement |
 | timing | take sessions hours apart or on different days when possible |
 
 Per session:
