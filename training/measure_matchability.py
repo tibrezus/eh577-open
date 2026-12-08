@@ -117,6 +117,9 @@ def main():
                     help="pool images cropped per source (sampling budget)")
     ap.add_argument("--include-roll", action="store_true",
                     help="also measure SD 302a rolled images")
+    ap.add_argument("--include-baseline", action="store_true",
+                    help="also measure SD 302b baseline images (U/V rolls, "
+                         "R/S segmented slaps)")
     args = ap.parse_args()
 
     rng = random.Random(17)
@@ -155,7 +158,11 @@ def main():
     measure("FVC set-B", fvc)
     base = RESULTS.get("FVC set-B")
 
-    want = ("aux", "roll") if args.include_roll else ("aux",)
+    want = ("aux",)
+    if args.include_roll:
+        want = want + ("roll",)
+    if args.include_baseline:
+        want = want + ("baseline",)
     try:
         from load_sd302 import load_sd302_pool
         s302 = load_sd302_pool(args.datasets, want)

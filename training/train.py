@@ -21,6 +21,7 @@ import os
 import random
 import sys
 import time
+from collections import Counter
 
 import numpy as np
 
@@ -30,29 +31,36 @@ from simulate_crops import (load_fvc_pool, load_pool, finger_anchors,
 
 
 def build_batch(rng, pool, fingers, by_finger, cents, p, k):
-    """P fingers x K crops -> float32 [P*K, 1, 57, 70] + label ids.
+    """P fingers x up to K crops -> float32 [n, 1, 57, 70] + label ids.
     The K crops of one finger come from K DIFFERENT impressions of that
     finger, so 'same class' always means cross-impression — the actual
-    enroll/verify task, not same-photograph memorization."""
+    enroll/verify task, not same-photograph memorization.
+
+    A class with FEWER THAN K impressions contributes only as many crops as
+    it has scans. It is NOT padded by re-sampling one impression: the previous
+    behaviour drew the same photograph repeatedly, whose crops are different
+    WINDOWS OF ONE SCAN -- a scan-instance task, not a finger-identity one,
+    and a free positive. That silently mattered for every source with
+    < K impressions per class (SD 302 has 2-3, K is 4). n <= p*k now, so
+    callers must not assume a fixed batch height."""
     chosen = rng.sample(fingers, p)
     crops = np.zeros((p * k, FRAME_H, FRAME_W), dtype=np.uint8)
     labels = np.zeros((p * k,), dtype=np.int64)
+    n = 0
     for i, f in enumerate(chosen):
         idx = by_finger[f]
         impressions = rng.sample(idx, min(k, len(idx)))
-        while len(impressions) < k:      # <K impressions: resample extras
-            extra = rng.choice(idx)
-            impressions.append(extra)
         for j, ii_ in enumerate(impressions):
             finger, im = pool[ii_]
             c = simulate_crop(im, rng, cents[(finger, ii_)])
             if c.std() < 8:              # reject featureless crops
                 c = simulate_crop(im, rng, cents[(finger, ii_)])
-            crops[i * k + j] = c
-            labels[i * k + j] = i
-    x = crops.astype(np.float32) / 255.0
+            crops[n] = c
+            labels[n] = i
+            n += 1
+    x = crops[:n].astype(np.float32) / 255.0
     x = (x - 0.5019) / 0.29
-    return np.expand_dims(x, 1), labels
+    return np.expand_dims(x, 1), labels[:n]
 
 
 def episodic_ce_loss(z, labels, tau):
@@ -98,6 +106,19 @@ def evaluate_split(model, rng, pool, by_finger, cents, val_fingers,
     return dp, sm, dm, eer
 
 
+def load_sd302_pool_for(args):
+    """SD 302 pool for the current CLI knobs (parts + label scheme)."""
+    from load_sd302 import load_sd302_pool
+    want = tuple(x for x in args.sd302_parts.split(",") if x)
+    rep = {}
+    pool = load_sd302_pool(args.datasets, want, label=args.sd302_label,
+                           report=rep)
+    print(f"SD 302 parts={want} label={args.sd302_label}: "
+          f"{len(pool)} impressions "
+          f"(same-scan duplicates dropped: {rep.get('dropped_derived', 0)})")
+    return pool
+
+
 def main():
     ap = argparse.ArgumentParser()
     ap.add_argument("--epochs", type=int, default=24)
@@ -117,6 +138,20 @@ def main():
     ap.add_argument("--seed", type=int, default=42)
     ap.add_argument("--source", choices=["fvc", "sd302", "both"], default="both",
                     help="which public sources feed training (ablation knob)")
+    ap.add_argument("--sd302-parts", default="aux",
+                    help="SD 302 parts: aux=302d baseline=302b roll=302a "
+                         "(comma list)")
+    ap.add_argument("--sd302-label", choices=["part", "device"], default="part",
+                    help="class id scheme for SD 302. 'part' merges capture "
+                         "conditions so same-finger CROSS-DEVICE pairs become "
+                         "positives (measured corr 0.227 -- weaker than a "
+                         "different-finger same-device pair). 'device' keeps "
+                         "one capture condition per class: ZERO SD same-class "
+                         "pairs, so SD images act only as batch variety/negatives "
+                         "-- label-free augmentation, see issue #10.")
+    ap.add_argument("--device", default=None,
+                    help="torch device; defaults to cuda when available (this "
+                         "host runs ROCm: torch.version.hip)")
     args = ap.parse_args()
 
     import torch
@@ -130,10 +165,9 @@ def main():
     if args.source == "fvc":
         pool = load_fvc_pool(args.datasets)
     elif args.source == "sd302":
-        from load_sd302 import load_sd302_pool
-        pool = load_sd302_pool(args.datasets)
+        pool = load_sd302_pool_for(args)
     else:
-        pool = load_pool(args.datasets)
+        pool = load_fvc_pool(args.datasets) + load_sd302_pool_for(args)
     cents = finger_anchors(pool)
     by_finger = {}
     for i, (f, _) in enumerate(pool):
@@ -145,7 +179,23 @@ def main():
     print(f"{len(pool)} prints | {len(train_fingers)} train fingers | "
           f"{len(val_fingers)} held-out val fingers")
 
-    device = "cpu"
+    # Class-size composition of the TRAINING fingers. A class with 1 impression
+    # cannot give a cross-impression positive: build_batch resamples that one
+    # scan K times, so its K 'positives' are different WINDOWS OF ONE SCAN.
+    # That is a different task (scan-instance discrimination) from finger
+    # identity, and it dominates the batch when a source contributes
+    # device-scoped labels -- so report it, or a 'big' class count reads as
+    # training data when it is mostly degenerate.
+    sizes = Counter(len(by_finger[f]) for f in train_fingers)
+    degen = sum(v for n, v in sizes.items() if n == 1)
+    tot_tr = sum(sizes.values())
+    print(f"train classes by impressions-per-class: {dict(sorted(sizes.items()))}"
+          f" -- singleton classes: {degen}/{tot_tr}"
+          f" ({100 * degen / tot_tr:.0f}% of classes have only same-scan"
+          " positives)")
+
+    device = args.device or ("cuda" if torch.cuda.is_available() else "cpu")
+    print(f"device: {device}")
     model = build().to(device).train()
     opt = torch.optim.Adam(model.parameters(), lr=args.lr)
     sched = torch.optim.lr_scheduler.CosineAnnealingLR(
