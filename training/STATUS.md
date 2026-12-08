@@ -113,6 +113,12 @@ All 11 796 extracted files verified against NIST's per-file checksum manifests
 reproduces the earlier FVC-only ablation (d′ 1.20, EER 0.2675 vs 0.2661 in
 val-split terms), so the gap is the SD 302b data, not the instrument.
 
+Cite these as a PAIR, not as absolute levels: the same FVC-only recipe scored
+0.80/27.5% in the earlier run and 0.894/26.7% here while their val-split
+metrics matched to 4 digits — checkpoint-to-checkpoint spread on a 1 080-pair
+real corpus is ~0.1 d′. Comparisons are only valid WITHIN one run, which is
+why both arms are always re-run together.
+
 Two harness bugs found while ingesting, both of which had inflated results:
 1. **Raw slap plates double-counted.** A segmented crop is named
    `00002372_R_1000_slap_10.png` — the FILENAME does not say "segmented", only
